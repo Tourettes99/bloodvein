@@ -112,12 +112,12 @@ priv fn classify_caption_name(name: str) -> i32 {
         || name == "maximieren" || name == "wiederherstellen"
         || name == "agrandir" || name == "niveau inf"
         || name == "maximizar" || name == "restaurar"
-        || name == "maximera" || name == "aterstall"
+        || name == "maximera" || name == "aterstall" || name == "?terst?ll"
         || name == "maximize window" || name == "restore window" {
         return 1
     }
     if name == "close" || name == "luk" || name == "schliessen" || name == "schlie?en"
-        || name == "fermer" || name == "cerrar" || name == "stang"
+        || name == "fermer" || name == "cerrar" || name == "stang" || name == "st?ng"
         || name == "close window" || name == "luk vindue" {
         return 2
     }

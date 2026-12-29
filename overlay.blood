@@ -123,6 +123,18 @@ pub fn compute_titlebar_geometry(
     (bar_x, bar_y, bar_w, bar_h, buttons)
 }
 
+pub fn shift_caption_result(res: UiaCaptionResult, dx: i32, dy: i32) -> UiaCaptionResult {
+    UiaCaptionResult {
+        valid: res.valid,
+        has_min: res.has_min,
+        has_max: res.has_max,
+        has_close: res.has_close,
+        min_rc: Rect { left: res.min_rc.left + dx, top: res.min_rc.top + dy, right: res.min_rc.right + dx, bottom: res.min_rc.bottom + dy },
+        max_rc: Rect { left: res.max_rc.left + dx, top: res.max_rc.top + dy, right: res.max_rc.right + dx, bottom: res.max_rc.bottom + dy },
+        close_rc: Rect { left: res.close_rc.left + dx, top: res.close_rc.top + dy, right: res.close_rc.right + dx, bottom: res.close_rc.bottom + dy },
+    }
+}
+
 pub fn apply_uia_buttons(
     uia: UiaCaptionResult,
     bar_x: i32,
@@ -811,18 +823,28 @@ pub fn OverlayManager.update_frame(
         let .Some(si) = mgr.find_or_alloc_slot(g.hwnd) else { continue }
         mgr.slots[si].last_seen_tick = cur_tick
 
-        let moved_or_resized = mgr.slots[si].det_x != g.x
-            || mgr.slots[si].det_y != g.y
-            || mgr.slots[si].det_w != g.w
+        let pure_move = mgr.slots[si].det_cache.valid
+            && mgr.slots[si].det_w == g.w
+            && (mgr.slots[si].det_x != g.x || mgr.slots[si].det_y != g.y)
+        if pure_move {
+            let dx = g.x - mgr.slots[si].det_x
+            let dy = g.y - mgr.slots[si].det_y
+            mgr.slots[si].det_cache = shift_caption_result(mgr.slots[si].det_cache, dx, dy)
+            mgr.slots[si].det_x = g.x
+            mgr.slots[si].det_y = g.y
+        }
+
+        let resized = mgr.slots[si].det_w != g.w
         let stale = cur_tick - mgr.slots[si].det_tick >= 240
         let retry_vision = g.focused && !mgr.slots[si].det_cache.valid && (cur_tick - mgr.slots[si].det_tick >= 45)
+        let resize_ready = resized && (mgr.slots[si].det_tick == 0 || cur_tick - mgr.slots[si].det_tick >= 12)
 
-        if moved_or_resized || stale || retry_vision || mgr.slots[si].det_tick == 0 {
+        if resize_ready || stale || retry_vision || mgr.slots[si].det_tick == 0 {
             let fr = Rect { left: g.x, top: g.y, right: g.x + g.w, bottom: g.y + 400 }
             let det = mgr.uia.query_caption_buttons(g.hwnd, fr, g.dpi, g.is_rtl)
             let used_vis = false
-            // Tier 2 vision probe (only hides overlay when no valid cached detection exists!)
-            if !det.valid && g.focused && (!mgr.slots[si].det_cache.valid || moved_or_resized) {
+            // Tier 2 vision probe (only hides overlay when cache is missing or width settled!)
+            if !det.valid && g.focused && (!mgr.slots[si].det_cache.valid || resize_ready) {
                 let was_shown = mgr.slots[si].shown
                 if was_shown {
                     let _h = Win32.show_window(mgr.slots[si].overlay_hwnd, SW_HIDE)
@@ -833,7 +855,7 @@ pub fn OverlayManager.update_frame(
                     let _s = Win32.show_window(mgr.slots[si].overlay_hwnd, SW_SHOWNOACTIVATE)
                 }
             }
-            if det.valid || !mgr.slots[si].det_cache.valid || moved_or_resized {
+            if det.valid || !mgr.slots[si].det_cache.valid || resize_ready {
                 mgr.slots[si].det_cache = det
                 mgr.slots[si].det_from_vision = used_vis
             }

@@ -180,3 +180,50 @@ test "vein renderer keeps title corridor clear preserves premul alpha and blinks
         assert r <= a && g <= a && b <= a
     }
 }
+
+test "high-sample-rate 192khz decimation and 8ch downmix preserve bass punch" {
+    assert compute_decim_factor(48000) == 1
+    assert compute_decim_factor(96000) == 2
+    assert compute_decim_factor(192000) == 4
+
+    // Stereo playing on Front L+R of an 8-channel device must keep full amplitude (not 1/4x!)
+    let mono_8ch = downmix_multichannel(1.6, 0.0, 8)
+    assert mono_8ch > 0.79 && mono_8ch < 0.81
+
+    // NaN safety
+    let zero_nan = sanitize_sample(0.0 / 0.0)
+    assert zero_nan == 0.0
+
+    // Decimate 192 kHz 90 Hz bass sine wave by 4x -> 48 kHz effective FFT rate
+    let sr: u32 = 192000
+    let decim = compute_decim_factor(sr)
+    let eff_sr = sr / decim
+    let decimated = Vec.filled<f32>(FFT_N, 0.0f32)
+    let pi2: f32 = 6.28318530718
+    for i in 0..FFT_N {
+        let acc: f32 = 0.0
+        for d in 0..decim.to_u64() {
+            let t = (i * decim.to_u64() + d).to_f32() / sr.to_f32()
+            acc += (pi2 * 90.0 * t).sin()
+        }
+        decimated[i] = acc / decim.to_f32()
+    }
+    let fft = build_fft()
+    fft.compute(decimated.view_of())
+    let b = fft.band_energy(eff_sr, 30.0, 145.0)
+    let l = fft.band_energy(eff_sr, 145.0, 680.0)
+    assert b > l * 3.0
+}
+
+test "window drag shifts cached caption button rects without reprobing" {
+    let orig = UiaCaptionResult {
+        valid: true, has_min: true, has_max: true, has_close: true,
+        min_rc: Rect { left: 720, top: 27, right: 790, bottom: 98 },
+        max_rc: Rect { left: 795, top: 27, right: 865, bottom: 98 },
+        close_rc: Rect { left: 870, top: 0, right: 960, bottom: 98 },
+    }
+    let shifted = shift_caption_result(orig, 120, -40)
+    assert shifted.valid && shifted.has_min && shifted.has_max && shifted.has_close
+    assert shifted.min_rc.left == 840 && shifted.min_rc.top == -13 && shifted.min_rc.right == 910
+    assert shifted.close_rc.left == 990 && shifted.close_rc.right == 1080 && shifted.close_rc.bottom == 58
+}

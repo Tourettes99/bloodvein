@@ -157,7 +157,7 @@ priv fn run_probe_audio() needs { Win32, std.Unsafe, std.sys.Stdio } {
         eng.destroy()
         return
     }
-    println_out("WASAPI connected! sample_rate=${eng.sample_rate} Hz, channels=${eng.channels}, bits=${eng.bits_per_sample}, float=${eng.is_float}, block_align=${eng.block_align}")
+    println_out("WASAPI connected! sample_rate=${eng.sample_rate} Hz (fft=${eng.eff_sample_rate} Hz, decim=${eng.decim}x), channels=${eng.channels}, bits=${eng.bits_per_sample}, float=${eng.is_float}, block_align=${eng.block_align}")
     let freq = qpc_freq()
     let t0 = qpc_now_sec(freq)
     let prev = t0

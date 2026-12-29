@@ -100,6 +100,10 @@ pub struct WasapiEngine {
     p_capture: u64
     p_mixfmt: u64
     sample_rate: u32
+    eff_sample_rate: u32
+    decim: u32
+    decim_acc: f32
+    decim_cnt: u32
     channels: u16
     bits_per_sample: u16
     block_align: u16
@@ -143,6 +147,10 @@ pub fn WasapiEngine.new() -> WasapiEngine needs { Win32, std.Unsafe } {
         p_capture: 0,
         p_mixfmt: 0,
         sample_rate: 48000,
+        eff_sample_rate: 48000,
+        decim: 1,
+        decim_acc: 0.0,
+        decim_cnt: 0,
         channels: 2,
         bits_per_sample: 32,
         block_align: 8,
@@ -278,10 +286,14 @@ pub fn WasapiEngine.connect(mut eng: WasapiEngine) -> bool needs { Win32, std.Un
     }
     eng.channels = if ch == 0 { 2 } else { ch }
     eng.sample_rate = if sr < 8000 { 48000 } else { sr }
+    eng.decim = compute_decim_factor(eng.sample_rate)
+    eng.eff_sample_rate = eng.sample_rate / eng.decim
+    eng.decim_acc = 0.0
+    eng.decim_cnt = 0
     eng.bits_per_sample = if bps == 0 { 32 } else { bps }
     eng.block_align = if ba == 0 { eng.channels * (eng.bits_per_sample / 8) } else { ba }
     eng.is_float = is_flt
-    eng.state.sample_rate = eng.sample_rate
+    eng.state.sample_rate = eng.eff_sample_rate
 
     let hns_buf: u64 = 1000000
     com_set_arg(mem, 0, VT_UI4, AUDCLNT_SHAREMODE_SHARED.to_u64())
@@ -371,6 +383,8 @@ priv fn WasapiEngine.drain_packets(mut eng: WasapiEngine) needs { Win32, std.Uns
         let flags = read_mem_u32(mem, OFF_FLAGS)
 
         if (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || p_buf == 0 {
+            eng.decim_acc = 0.0
+            eng.decim_cnt = 0
             let silence_n = if n_frames > 1024 { 1024u32 } else { n_frames }
             for _i in 0..silence_n {
                 eng.push_sample(0.0)
@@ -380,28 +394,28 @@ priv fn WasapiEngine.drain_packets(mut eng: WasapiEngine) needs { Win32, std.Uns
             let ba = eng.block_align.to_u64()
             let bps = eng.bits_per_sample
             let is_flt = eng.is_float
-            let inv_ch = 1.0 / eng.channels.to_f32()
-            let start_f: u64 = if n_frames.to_u64() > FFT_N { n_frames.to_u64() - FFT_N } else { 0 }
+            let decim = if eng.decim == 0 { 1u32 } else { eng.decim }
+            let max_raw = FFT_N * decim.to_u64()
+            let start_f: u64 = if n_frames.to_u64() > max_raw { n_frames.to_u64() - max_raw } else { 0 }
             for f in start_f..n_frames.to_u64() {
                 let frame_addr = p_buf + f * ba
-                let mono: f32 = 0.0
+                let lr_sum: f32 = 0.0
+                let rest_sum: f32 = 0.0
                 if is_flt && bps == 32 {
                     for c in 0..ch {
-                        mono += read_mem_f32(frame_addr, c * 4)
+                        let s = sanitize_sample(read_mem_f32(frame_addr, c * 4))
+                        if c < 2 { lr_sum += s } else { rest_sum += s }
                     }
-                    mono = mono * inv_ch
                 } else if bps == 16 {
                     for c in 0..ch {
-                        let s = read_mem_i16(frame_addr, c * 2)
-                        mono += s.to_f32() / 32768.0
+                        let s = read_mem_i16(frame_addr, c * 2).to_f32() / 32768.0
+                        if c < 2 { lr_sum += s } else { rest_sum += s }
                     }
-                    mono = mono * inv_ch
                 } else if bps == 32 {
                     for c in 0..ch {
-                        let s = read_mem_i32(frame_addr, c * 4)
-                        mono += s.to_f32() / 2147483648.0
+                        let s = read_mem_i32(frame_addr, c * 4).to_f32() / 2147483648.0
+                        if c < 2 { lr_sum += s } else { rest_sum += s }
                     }
-                    mono = mono * inv_ch
                 } else if bps == 24 {
                     for c in 0..ch {
                         let off = c * 3
@@ -410,11 +424,18 @@ priv fn WasapiEngine.drain_packets(mut eng: WasapiEngine) needs { Win32, std.Uns
                         let b2 = read_mem_u8(frame_addr, off + 2).to_u32()
                         let raw = b0 | (b1 << 8) | (b2 << 16)
                         let s24: i32 = if (raw & 0x800000) != 0 { (raw | 0xFF000000).to_i32() } else { raw.to_i32() }
-                        mono += s24.to_f32() / 8388608.0
+                        let s = s24.to_f32() / 8388608.0
+                        if c < 2 { lr_sum += s } else { rest_sum += s }
                     }
-                    mono = mono * inv_ch
                 }
-                eng.push_sample(clamp_f32(mono, -1.5, 1.5))
+                let mono = downmix_multichannel(lr_sum, rest_sum, ch)
+                eng.decim_acc += mono
+                eng.decim_cnt += 1
+                if eng.decim_cnt >= decim {
+                    eng.push_sample(sanitize_sample(eng.decim_acc / decim.to_f32()))
+                    eng.decim_acc = 0.0
+                    eng.decim_cnt = 0
+                }
             }
         }
 
@@ -486,7 +507,7 @@ pub fn WasapiEngine.update(mut eng: WasapiEngine, dt_in: f32, time_sec: f64, dem
         }
 
         eng.fft.compute_from_ring(eng.ring.view_of(), eng.ring_head)
-        let sr = eng.sample_rate
+        let sr = eng.eff_sample_rate
         let e_bass = eng.fft.band_energy(sr, 30.0, 145.0)
         let e_lm = eng.fft.band_energy(sr, 145.0, 680.0)
         let e_mid = eng.fft.band_energy(sr, 680.0, 2650.0)

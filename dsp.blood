@@ -57,6 +57,27 @@ pub fn cardiac_lub_dub(p_in: f32) -> f32 {
     clamp_f32(lub + dub, 0.0, 1.1)
 }
 
+pub fn compute_decim_factor(sample_rate: u32) -> u32 {
+    // Keep effective FFT sample rate <= 64 kHz so 1024-pt FFT always resolves
+    // the 30-145 Hz bass band cleanly (e.g. 192 kHz -> 48 kHz, 96 kHz -> 48 kHz).
+    if sample_rate >= 170000 { 4 }
+    else if sample_rate >= 128000 { 3 }
+    else if sample_rate >= 72000 { 2 }
+    else { 1 }
+}
+
+pub fn sanitize_sample(s: f32) -> f32 {
+    if s != s { 0.0 } else { clamp_f32(s, -1.5, 1.5) }
+}
+
+pub fn downmix_multichannel(lr_sum: f32, rest_sum: f32, channels: u64) -> f32 {
+    // On 5.1/7.1/spatial headphones playing stereo on Front L+R with silent rear
+    // channels, dividing by 8 cuts amplitude by 4x and crushes bass detection.
+    if channels <= 1 { return sanitize_sample(lr_sum) }
+    if channels == 2 { return sanitize_sample(lr_sum * 0.5) }
+    sanitize_sample(lr_sum * 0.5 + rest_sum * 0.25)
+}
+
 pub fn smooth_ar(cur: f32, target: f32, dt: f32, attack_s: f32, release_s: f32) -> f32 {
     let tau = if target > cur { attack_s } else { release_s }
     let alpha = clamp_f32(1.0 - (0.0 - dt / tau).exp(), 0.0, 1.0)

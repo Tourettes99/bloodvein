@@ -76,6 +76,16 @@ pub struct PaSampleSpec {
     pad2: u8
 }
 
+@repr(C)
+@derive(Copy)
+pub struct PaBufferAttr {
+    maxlength: u32
+    tlength: u32
+    prebuf: u32
+    minreq: u32
+    fragsize: u32
+}
+
 pub extern service LinuxX11 {
     fn x_open_display(name: u64) -> u64 = "XOpenDisplay"
     fn x_close_display(dpy: u64) -> i32 = "XCloseDisplay"
@@ -173,7 +183,7 @@ pub extern service LinuxX11 {
         stream_name: std.ffi.CStr,
         ss: PaSampleSpec,
         map: u64,
-        attr: u64,
+        attr: PaBufferAttr,
         mut err: i32,
     ) -> u64 = "pa_simple_new"
     fn pa_simple_read(pa: u64, data: u64, bytes: u64, mut err: i32) -> i32 = "pa_simple_read"
@@ -205,7 +215,7 @@ priv fn x_get_active_window(dpy: u64, root: u64, atom_active: u64) -> u64 needs 
     win
 }
 
-priv fn x_get_frame_top_ext(dpy: u64, win: u64, atom_ext: u64) -> i32 needs { LinuxX11, std.Unsafe } {
+priv fn x_get_frame_top_ext(dpy: u64, win: u64, atom_ext: u64) -> (bool, i32) needs { LinuxX11, std.Unsafe } {
     let atype: u64 = 0
     let afmt: i32 = 0
     let nitems: u64 = 0
@@ -215,14 +225,18 @@ priv fn x_get_frame_top_ext(dpy: u64, win: u64, atom_ext: u64) -> i32 needs { Li
         dpy, win, atom_ext, 0, 4, 0, 0,
         mut atype, mut afmt, mut nitems, mut after, mut prop,
     )
+    let has_ssd = false
     let top: i32 = 34
     if rc == 0 && prop != 0 && nitems >= 3 && afmt == 32 {
         let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(prop + 16)
         let v = p.read().to_i32()
-        if v >= 16 && v <= 96 { top = v }
+        if v >= 16 && v <= 96 {
+            has_ssd = true
+            top = v
+        }
     }
     if prop != 0 { let _f = LinuxX11.x_free(prop) }
-    top
+    (has_ssd, top)
 }
 
 pub fn run_linux_main(
@@ -260,12 +274,19 @@ pub fn run_linux_main(
         return 0
     }
 
-    // Attempt PulseAudio/PipeWire default monitor capture unless --demo
+    // Attempt low-latency PulseAudio/PipeWire default monitor capture unless --demo
     let pa: u64 = 0
     if !demo_mode {
         let ss = PaSampleSpec { format: PA_SAMPLE_FLOAT32LE, rate: 48000, channels: 2, pad0: 0, pad1: 0, pad2: 0 }
+        let battr = PaBufferAttr {
+            maxlength: 0xFFFFFFFF,
+            tlength: 0xFFFFFFFF,
+            prebuf: 0xFFFFFFFF,
+            minreq: 0xFFFFFFFF,
+            fragsize: 256 * 2 * 4,
+        }
         let pa_err: i32 = 0
-        pa = LinuxX11.pa_simple_new(0, c"BloodVein", PA_STREAM_RECORD, 0, c"loopback", ss, 0, 0, mut pa_err)
+        pa = LinuxX11.pa_simple_new(0, c"BloodVein", PA_STREAM_RECORD, 0, c"loopback", ss, 0, battr, mut pa_err)
     }
 
     if probe_audio {
@@ -317,6 +338,8 @@ pub fn run_linux_main(
     let pcm_buf = LinuxX11.x_malloc(256 * 2 * 4)
     let bt = BeatTracker.new(48000)
     let field = build_title_vein_field(7749, init_w, init_h)
+    let cur_x: i32 = -99999
+    let cur_y: i32 = -99999
     let cur_w = init_w
     let cur_h = init_h
     let fb = Vec.filled<u32>((cur_w * cur_h).to_u64(), 0u32)
@@ -340,7 +363,7 @@ pub fn run_linux_main(
                 for i in 0..256u64 {
                     let pl: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw(pcm_buf + i * 8)
                     let pr: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw(pcm_buf + i * 8 + 4)
-                    bt.push_sample((pl.read() + pr.read()) * 0.5)
+                    bt.push_sample(downmix_multichannel(sanitize_sample(pl.read()) + sanitize_sample(pr.read()), 0.0, 2))
                 }
             }
         }
@@ -349,44 +372,53 @@ pub fn run_linux_main(
         let active = x_get_active_window(dpy, root, atom_active)
         if active != 0 && active != ov_win && attr_buf != 0 {
             if LinuxX11.x_get_window_attributes(dpy, active, attr_buf) != 0 {
-                let pw: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(attr_buf + 8)
-                let ww = pw.read()
-                let wx: i32 = 0
-                let wy: i32 = 0
-                let ch: u64 = 0
-                let _tr = LinuxX11.x_translate_coordinates(dpy, active, root, 0, 0, mut wx, mut wy, mut ch)
-                let ext_top = x_get_frame_top_ext(dpy, active, atom_ext)
-                let bar_w = clamp_i32(ww, 180, 4096)
-                let bar_h = clamp_i32(ext_top, 28, 64)
-                let bar_y = max_i32(0, wy - bar_h)
-                if bar_w != cur_w || bar_h != cur_h {
-                    cur_w = bar_w
-                    cur_h = bar_h
-                    field = build_title_vein_field(7749 ^ active.to_u32(), cur_w, cur_h)
-                    fb = Vec.filled<u32>((cur_w * cur_h).to_u64(), 0u32)
-                    if ximg != 0 { let _f = LinuxX11.x_free(ximg) }
-                    if px_c != 0 { LinuxX11.x_free_c(px_c) }
-                    px_c = LinuxX11.x_malloc((cur_w * cur_h * 4).to_u64())
-                    ximg = LinuxX11.x_create_image(dpy, vinfo.visual, 32, X_Z_PIXMAP, 0, px_c, cur_w.to_u32(), cur_h.to_u32(), 32, cur_w * 4)
-                }
-                let _mr = LinuxX11.x_move_resize_window(dpy, ov_win, wx, bar_y, cur_w.to_u32(), cur_h.to_u32())
-                let _rs = LinuxX11.x_raise_window(dpy, ov_win)
-                let bw = clamp_i32(cur_w / 18, 28, 46)
-                let btns = CaptionButtons {
-                    min_x0: cur_w - bw * 3, min_y0: 2, min_x1: cur_w - bw * 2, min_y1: cur_h - 4,
-                    max_x0: cur_w - bw * 2, max_y0: 2, max_x1: cur_w - bw, max_y1: cur_h - 4,
-                    close_x0: cur_w - bw, close_y0: 2, close_x1: cur_w, close_y1: cur_h - 4,
-                    has_min: true, has_max: true, has_close: true,
-                }
-                render_titlebar_frame(field, mut fb.items.slice_mut(0, (cur_w * cur_h).to_u64()), bt.state, btns, style_mode, intensity, true, (now - t0).to_f32())
-                if px_c != 0 && ximg != 0 {
-                    for p in 0..(cur_w * cur_h).to_u64() {
-                        let dst: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(px_c + p * 4)
-                        dst.write(fb[p])
+                let pm: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(attr_buf + 92)
+                if pm.read() == 2 {
+                    let pw: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(attr_buf + 8)
+                    let ww = pw.read()
+                    let wx: i32 = 0
+                    let wy: i32 = 0
+                    let ch: u64 = 0
+                    let _tr = LinuxX11.x_translate_coordinates(dpy, active, root, 0, 0, mut wx, mut wy, mut ch)
+                    let (has_ssd, ext_top) = x_get_frame_top_ext(dpy, active, atom_ext)
+                    let bar_w = clamp_i32(ww, 180, 4096)
+                    let bar_h = clamp_i32(ext_top, 28, 64)
+                    // Server-side decorated windows sit above client area; CSD apps (Chrome/Electron) draw inside wy.
+                    let bar_y = if has_ssd { max_i32(0, wy - bar_h) } else { max_i32(0, wy) }
+                    if bar_w != cur_w || bar_h != cur_h {
+                        cur_w = bar_w
+                        cur_h = bar_h
+                        field = build_title_vein_field(7749 ^ active.to_u32(), cur_w, cur_h)
+                        fb = Vec.filled<u32>((cur_w * cur_h).to_u64(), 0u32)
+                        if ximg != 0 { let _f = LinuxX11.x_free(ximg) }
+                        if px_c != 0 { LinuxX11.x_free_c(px_c) }
+                        px_c = LinuxX11.x_malloc((cur_w * cur_h * 4).to_u64())
+                        ximg = LinuxX11.x_create_image(dpy, vinfo.visual, 32, X_Z_PIXMAP, 0, px_c, cur_w.to_u32(), cur_h.to_u32(), 32, cur_w * 4)
+                        cur_x = -99999
                     }
-                    let _pi = LinuxX11.x_put_image(dpy, ov_win, gc, ximg, 0, 0, 0, 0, cur_w.to_u32(), cur_h.to_u32())
+                    if wx != cur_x || bar_y != cur_y {
+                        let _mr = LinuxX11.x_move_resize_window(dpy, ov_win, wx, bar_y, cur_w.to_u32(), cur_h.to_u32())
+                        let _rs = LinuxX11.x_raise_window(dpy, ov_win)
+                        cur_x = wx
+                        cur_y = bar_y
+                    }
+                    let bw = clamp_i32(cur_w / 18, 28, 46)
+                    let btns = CaptionButtons {
+                        min_x0: cur_w - bw * 3, min_y0: 2, min_x1: cur_w - bw * 2, min_y1: cur_h - 4,
+                        max_x0: cur_w - bw * 2, max_y0: 2, max_x1: cur_w - bw, max_y1: cur_h - 4,
+                        close_x0: cur_w - bw, close_y0: 2, close_x1: cur_w, close_y1: cur_h - 4,
+                        has_min: true, has_max: true, has_close: true,
+                    }
+                    render_titlebar_frame(field, mut fb.items.slice_mut(0, (cur_w * cur_h).to_u64()), bt.state, btns, style_mode, intensity, true, (now - t0).to_f32())
+                    if px_c != 0 && ximg != 0 {
+                        for p in 0..(cur_w * cur_h).to_u64() {
+                            let dst: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(px_c + p * 4)
+                            dst.write(fb[p])
+                        }
+                        let _pi = LinuxX11.x_put_image(dpy, ov_win, gc, ximg, 0, 0, 0, 0, cur_w.to_u32(), cur_h.to_u32())
+                    }
+                    let _fl = LinuxX11.x_flush(dpy)
                 }
-                let _fl = LinuxX11.x_flush(dpy)
             }
         }
 
