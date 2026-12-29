@@ -263,6 +263,7 @@ priv fn run_windows_main(cfg: Config) -> u8 needs { Win32, std.Unsafe, std.sys.S
                 cfg.focus_only,
                 cfg.border_pulse,
                 elapsed.to_f32(),
+                dt,
             )
         } else {
             audio.update(dt, elapsed, cfg.demo_mode)

@@ -226,4 +226,63 @@ test "window drag shifts cached caption button rects without reprobing" {
     assert shifted.valid && shifted.has_min && shifted.has_max && shifted.has_close
     assert shifted.min_rc.left == 840 && shifted.min_rc.top == -13 && shifted.min_rc.right == 910
     assert shifted.close_rc.left == 990 && shifted.close_rc.right == 1080 && shifted.close_rc.bottom == 58
+
+    // Restoring maximized 3840px window -> smaller 1280px window at x=200,y=100 keeps LTR buttons right-pinned!
+    let max_btns = UiaCaptionResult {
+        valid: true, has_min: true, has_max: true, has_close: true,
+        min_rc: Rect { left: 3600, top: 0, right: 3680, bottom: 48 },
+        max_rc: Rect { left: 3680, top: 0, right: 3760, bottom: 48 },
+        close_rc: Rect { left: 3760, top: 0, right: 3840, bottom: 48 },
+    }
+    let anchored = anchor_caption_result(max_btns, 0, 0, 3840, 200, 100, 1280, false)
+    assert anchored.close_rc.right == 1480 && anchored.close_rc.left == 1400
+    assert anchored.min_rc.left == 1240 && anchored.min_rc.top == 100
+
+    // RTL anchors to left edge instead!
+    let rtl_max = UiaCaptionResult {
+        valid: true, has_min: true, has_max: true, has_close: true,
+        min_rc: Rect { left: 160, top: 0, right: 240, bottom: 48 },
+        max_rc: Rect { left: 80, top: 0, right: 160, bottom: 48 },
+        close_rc: Rect { left: 0, top: 0, right: 80, bottom: 48 },
+    }
+    let rtl_anc = anchor_caption_result(rtl_max, 0, 0, 3840, 200, 100, 1280, true)
+    assert rtl_anc.close_rc.left == 200 && rtl_anc.close_rc.right == 280
+}
+
+test "boot open and x-close blood vein animations keep premul alpha valid and evolve smoothly" {
+    let w: i32 = 640
+    let h: i32 = 48
+    let field = build_title_vein_field(9001, w, h)
+    let btns = CaptionButtons {
+        min_x0: 480, min_y0: 2, min_x1: 530, min_y1: 42,
+        max_x0: 530, max_y0: 2, max_x1: 580, max_y1: 42,
+        close_x0: 580, close_y0: 2, close_x1: 640, close_y1: 42,
+        has_min: true, has_max: true, has_close: true,
+    }
+    let a = AudioState.zero()
+    a.signal_present = true
+    a.bass = 0.7
+
+    let fb_boot0 = Vec.filled<u32>((w * h).to_u64(), 0u32)
+    let fb_boot1 = Vec.filled<u32>((w * h).to_u64(), 0u32)
+    let fb_close = Vec.filled<u32>((w * h).to_u64(), 0u32)
+    let fb_end = Vec.filled<u32>((w * h).to_u64(), 0u32)
+
+    render_titlebar_frame_anim(field, mut fb_boot0.items.slice_mut(0, (w * h).to_u64()), a, btns, 0, 1.0, AnimState { focus_blend: 1.0, open_p: 0.12, close_p: 0.0 }, 0.1)
+    render_titlebar_frame_anim(field, mut fb_boot1.items.slice_mut(0, (w * h).to_u64()), a, btns, 0, 1.0, AnimState { focus_blend: 1.0, open_p: 0.95, close_p: 0.0 }, 0.5)
+    render_titlebar_frame_anim(field, mut fb_close.items.slice_mut(0, (w * h).to_u64()), a, btns, 0, 1.0, AnimState { focus_blend: 1.0, open_p: 1.0, close_p: 0.16 }, 1.0)
+    render_titlebar_frame_anim(field, mut fb_end.items.slice_mut(0, (w * h).to_u64()), a, btns, 0, 1.0, AnimState { focus_blend: 1.0, open_p: 1.0, close_p: 1.0 }, 1.5)
+
+    assert sum_alpha(fb_boot1.view_of()) > sum_alpha(fb_boot0.view_of())
+    assert sum_alpha(fb_close.view_of()) > 0
+    assert sum_alpha(fb_end.view_of()) == 0
+
+    for i in 0..fb_close.len() {
+        let px = fb_close[i]
+        let al = (px >> 24) & 0xFF
+        let r = (px >> 16) & 0xFF
+        let g = (px >> 8) & 0xFF
+        let b = px & 0xFF
+        assert r <= al && g <= al && b <= al
+    }
 }

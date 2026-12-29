@@ -492,6 +492,21 @@ priv fn render_caption_button(
     }
 }
 
+@derive(Copy)
+pub struct AnimState {
+    focus_blend: f32  // 0.0..1.0 smooth focus fade (1.0=active, ~0.42=background)
+    open_p: f32       // 0.0..1.0 boot/open vein-growth progress (1.0=fully active)
+    close_p: f32      // 0.0..1.0 X-button closing animation (0.0=normal, >0=closing)
+}
+
+pub fn AnimState.steady(focused: bool) -> AnimState {
+    AnimState {
+        focus_blend: if focused { 1.0 } else { 0.45 },
+        open_p: 1.0,
+        close_p: 0.0,
+    }
+}
+
 pub fn render_titlebar_frame(
     field: TitleVeinField,
     mut fb: [u32],
@@ -500,6 +515,22 @@ pub fn render_titlebar_frame(
     style_mode: u32,
     intensity: f32,
     focused: bool,
+    time_sec: f32,
+) {
+    render_titlebar_frame_anim(
+        field, mut fb, audio, buttons, style_mode, intensity,
+        AnimState.steady(focused), time_sec,
+    )
+}
+
+pub fn render_titlebar_frame_anim(
+    field: TitleVeinField,
+    mut fb: [u32],
+    audio: AudioState,
+    buttons: CaptionButtons,
+    style_mode: u32,
+    intensity: f32,
+    anim: AnimState,
     time_sec: f32,
 ) {
     let w = field.w
@@ -514,15 +545,25 @@ pub fn render_titlebar_frame(
         2 => 0.65,
         _ => 1.00,
     }
-    let focus_k: f32 = if focused { 1.0 } else { 0.45 }
-    let gain = clamp_f32(intensity * style_gain * focus_k, 0.14, 1.75)
+    let is_closing = anim.close_p > 0.001
+    let close_p = clamp_f32(anim.close_p, 0.0, 1.0)
+    let open_p = clamp_f32(anim.open_p, 0.0, 1.0)
+    let focus_k = clamp_f32(anim.focus_blend, 0.25, 1.0)
+    let focused_eff = focus_k > 0.60 || is_closing
+
+    // Smooth ease-out for boot open, punchy crimson collapse for close
+    let open_ease = 1.0 - (1.0 - open_p) * (1.0 - open_p) * (1.0 - open_p)
+    let close_fade = if is_closing { smoothstep_f32(1.0, 0.35, close_p) } else { 1.0 }
+    let close_flash = if is_closing { (0.0 - ((close_p - 0.14) / 0.16) * ((close_p - 0.14) / 0.16)).exp() } else { 0.0 }
+    let gain = clamp_f32(intensity * style_gain * (if is_closing { 1.15 } else { focus_k }), 0.14, 1.85) * close_fade
 
     let music_mix: f32 = if audio.signal_present { 1.0 } else { 0.0 }
     let bass_live = clamp_f32(audio.bass * 0.92 + audio.bass_hit * 0.62, 0.0, 1.5)
     let bass_idle = clamp_f32(0.14 + audio.heartbeat * 0.40, 0.0, 0.80)
-    let bass = lerp_f32(bass_idle, bass_live, music_mix) * gain
+    let bass_base = lerp_f32(bass_idle, bass_live, music_mix)
+    let bass = clamp_f32(bass_base + close_flash * 0.95 + (if open_p < 1.0 { (1.0 - open_p) * 0.55 } else { 0.0 }), 0.0, 1.65) * gain
 
-    let drop_w = audio.drop_wave * gain
+    let drop_w = (audio.drop_wave + close_flash * 0.9) * gain
     let min_e = lerp_f32(audio.heartbeat * 0.22, audio.low_mid, music_mix)
     let min_h = lerp_f32(0.0, audio.min_hit, music_mix)
     let max_e = lerp_f32(audio.heartbeat * 0.26, audio.mid, music_mix)
@@ -530,18 +571,46 @@ pub fn render_titlebar_frame(
     let close_e = lerp_f32(audio.heartbeat * 0.34, audio.treble, music_mix)
     let close_h = lerp_f32(0.0, audio.close_hit, music_mix)
 
-    // 1. Sleek pulsing arterial top rim (3px, NO line cutting across tabs/titles below!)
-    let edge_a = clamp_f32(0.18 + bass * 0.46 + drop_w * 0.24, 0.0, 0.88)
-    let edge_r = clamp_f32(0.72 + bass * 0.28, 0.0, 1.0)
-    let edge_g = clamp_f32(0.03 + drop_w * 0.10, 0.0, 0.32)
-    let edge_b = clamp_f32(0.06 + bass * 0.05, 0.0, 0.26)
-    let px_top = pack_premul_bgra(edge_r, edge_g, edge_b, edge_a)
-    let px_top2 = pack_premul_bgra(edge_r * 0.82, edge_g * 0.6, edge_b * 0.6, edge_a * 0.58)
-    let px_top3 = pack_premul_bgra(edge_r * 0.68, edge_g * 0.4, edge_b * 0.4, edge_a * 0.26)
+    let inv_w: f32 = if w > 1 { 1.0 / (w - 1).to_f32() } else { 0.0 }
+    // Close origin x (defaults to right side '×' button center)
+    let close_cx_u: f32 = if buttons.has_close {
+        clamp_f32(((buttons.close_x0 + buttons.close_x1).to_f32() * 0.5) * inv_w, 0.0, 1.0)
+    } else {
+        0.96
+    }
+
+    // 1. Sleek pulsing arterial top rim (3px, sweeps outward on boot / rushes inward on close!)
+    let edge_a_base = clamp_f32(0.18 + bass * 0.46 + drop_w * 0.24, 0.0, 0.90) * close_fade
+    let edge_r = clamp_f32(0.72 + bass * 0.28 + close_flash * 0.28, 0.0, 1.0)
+    let edge_g = clamp_f32(0.03 + drop_w * 0.10 + close_flash * 0.22, 0.0, 0.45)
+    let edge_b = clamp_f32(0.06 + bass * 0.05 + close_flash * 0.14, 0.0, 0.38)
     for x in 0..w.to_u64() {
-        fb[x] = px_top
-        if h > 3 { fb[w.to_u64() + x] = px_top2 }
-        if h > 5 { fb[w.to_u64() * 2 + x] = px_top3 }
+        let u = x.to_f32() * inv_w
+        let env: f32 = 1.0
+        if open_p < 0.999 {
+            // Boot grows smoothly from both corners inward toward center!
+            let d_edge = if u < 0.5 { u * 2.0 } else { (1.0 - u) * 2.0 }
+            env = env * smoothstep_f32(open_ease * 1.18 + 0.02, open_ease * 1.18 - 0.18, d_edge)
+        }
+        if is_closing {
+            // Closing shockwave originates at × and then retracts back into ×!
+            let d_close = (u - close_cx_u).abs()
+            if close_p < 0.38 {
+                let wf = close_p / 0.38
+                let wave_band = (0.0 - ((d_close - wf) / 0.14) * ((d_close - wf) / 0.14)).exp()
+                env = env * (0.75 + wave_band * 0.65)
+            } else {
+                let ret = (close_p - 0.38) / 0.62
+                let keep_r = (1.0 - ret) * 1.15
+                env = env * smoothstep_f32(keep_r + 0.12, keep_r - 0.10, d_close)
+            }
+        }
+        let ea = clamp_f32(edge_a_base * env, 0.0, 0.92)
+        if ea > 0.005 {
+            fb[x] = pack_premul_bgra(edge_r, edge_g, edge_b, ea)
+            if h > 3 { fb[w.to_u64() + x] = pack_premul_bgra(edge_r * 0.82, edge_g * 0.6, edge_b * 0.6, ea * 0.58) }
+            if h > 5 { fb[w.to_u64() * 2 + x] = pack_premul_bgra(edge_r * 0.68, edge_g * 0.4, edge_b * 0.4, ea * 0.26) }
+        }
     }
 
     // 2. Shade sparse pre-baked top-rim & corner veins with smooth downward fade
@@ -549,16 +618,41 @@ pub fn render_titlebar_frame(
     let lx: f32 = -0.34
     let ly: f32 = -0.62
     let lz: f32 = 0.71
-    let wp = audio.wave_phase * 2.4
+    let wp = audio.wave_phase * 2.4 + close_p * 9.0
     let rim_fade_end = field.rim_h * 1.45
     let n_active = field.active_idx.len()
 
     for k in 0..n_active {
         let idx = field.active_idx[k].to_u64()
         let py = (idx / w.to_u64()).to_f32()
+        let px_i = (idx % w.to_u64()).to_f32()
         // Smooth readability fade below the top rim strip!
         let fade_y = smoothstep_f32(rim_fade_end, field.rim_h * 0.35, py)
         if fade_y <= 0.03 { continue }
+
+        let u = px_i * inv_w
+        let anim_mask: f32 = 1.0
+        let anim_glow: f32 = 0.0
+        if open_p < 0.999 {
+            let d_edge = if u < 0.5 { u * 2.0 } else { (1.0 - u) * 2.0 }
+            let front = open_ease * 1.18
+            anim_mask = smoothstep_f32(front + 0.04, front - 0.16, d_edge)
+            if anim_mask <= 0.01 { continue }
+            anim_glow = (0.0 - ((d_edge - front) / 0.12) * ((d_edge - front) / 0.12)).exp() * (1.0 - open_ease) * 0.95
+        }
+        if is_closing {
+            let d_close = (u - close_cx_u).abs()
+            if close_p < 0.38 {
+                let wf = close_p / 0.38
+                anim_glow = anim_glow + (0.0 - ((d_close - wf) / 0.13) * ((d_close - wf) / 0.13)).exp() * 1.25
+            } else {
+                let ret = (close_p - 0.38) / 0.62
+                let keep_r = (1.0 - ret) * 1.15
+                anim_mask = anim_mask * smoothstep_f32(keep_r + 0.10, keep_r - 0.14, d_close)
+                if anim_mask <= 0.01 { continue }
+                anim_glow = anim_glow + (0.0 - ((d_close - keep_r) / 0.10) * ((d_close - keep_r) / 0.10)).exp() * 0.85
+            }
+        }
 
         let rn = field.r_norm[k]
         let ph = field.phase[k]
@@ -568,9 +662,9 @@ pub fn render_titlebar_frame(
 
         let wave_sin = (ph * 3.1 - wp).sin()
         let travel = clamp_f32(wave_sin * 0.5 + 0.5, 0.0, 1.0)
-        let surge = travel * travel * travel * clamp_f32(bass * 1.15 + drop_w * 0.75, 0.0, 1.65)
+        let surge = travel * travel * travel * clamp_f32(bass * 1.15 + drop_w * 0.75, 0.0, 1.65) + anim_glow
 
-        let expand = 1.0 + clamp_f32(bass * 0.34 + surge * 0.22, 0.0, 0.70) * dp
+        let expand = 1.0 + clamp_f32(bass * 0.34 + surge * 0.22 + close_flash * 0.32, 0.0, 0.82) * dp
         let r_dyn = rn / expand
 
         if r_dyn <= 1.0 {
@@ -586,22 +680,22 @@ pub fn render_titlebar_frame(
             let oxy = if is_art == 1 { 1.0 } else { 0.62 }
             let br_base = (0.36 + 0.56 * ndl * oxy) * tex
             let glow = surge * (0.38 + 0.35 * nz) * oxy
-            let r = br_base + glow * 0.68 + spec * 0.92
-            let g = (0.015 + 0.032 * ndl) * tex + glow * 0.08 + spec * 0.68
-            let b = (0.032 + 0.052 * (1.0 - oxy * 0.6)) * tex + glow * 0.06 + spec * 0.72
+            let r = br_base + glow * 0.68 + spec * 0.92 + anim_glow * 0.45
+            let g = (0.015 + 0.032 * ndl) * tex + glow * 0.08 + spec * 0.68 + anim_glow * 0.16
+            let b = (0.032 + 0.052 * (1.0 - oxy * 0.6)) * tex + glow * 0.06 + spec * 0.72 + anim_glow * 0.12
 
             let edge_aa = smoothstep_f32(1.0, 0.70, r_dyn)
             let rim_dark = lerp_f32(0.50, 1.0, nz)
-            let a = clamp_f32(edge_aa * (0.64 + dp * 0.28 + bass * 0.14) * clamp_f32(gain, 0.35, 1.25) * fade_y, 0.0, 0.95)
+            let a = clamp_f32(edge_aa * (0.64 + dp * 0.28 + bass * 0.14) * clamp_f32(gain, 0.35, 1.25) * fade_y * anim_mask * close_fade, 0.0, 0.95)
             fb[idx] = blend_over_premul(fb[idx], r * rim_dark, g * rim_dark, b * rim_dark, a)
         } else {
             let s_d = r_dyn - 1.0
             let glow_falloff = (0.0 - s_d * 2.85).exp()
-            let sa = glow_falloff * clamp_f32((0.10 + bass * 0.26 + surge * 0.22) * dp, 0.0, 0.54) * fade_y
+            let sa = glow_falloff * clamp_f32((0.10 + bass * 0.26 + surge * 0.22) * dp, 0.0, 0.58) * fade_y * anim_mask * close_fade
             if sa > 0.01 {
                 let sr = clamp_f32(0.76 + surge * 0.24, 0.0, 1.0)
-                let sg = clamp_f32(0.02 + surge * 0.05, 0.0, 0.2)
-                let sb = clamp_f32(0.05 + surge * 0.04, 0.0, 0.2)
+                let sg = clamp_f32(0.02 + surge * 0.06, 0.0, 0.24)
+                let sb = clamp_f32(0.05 + surge * 0.05, 0.0, 0.22)
                 fb[idx] = blend_over_premul(fb[idx], sr, sg, sb, sa)
             }
         }
@@ -612,7 +706,8 @@ pub fn render_titlebar_frame(
     for di in 0..drop_n {
         let d = field.drops[di]
         let beat_src = if d.is_right { bass * 0.75 + close_e * 0.45 } else { bass }
-        let rad = d.radius * (0.78 + clamp_f32(beat_src * 0.46, 0.0, 0.60))
+        let rad = d.radius * (0.78 + clamp_f32(beat_src * 0.46, 0.0, 0.60)) * clamp_f32(open_ease * close_fade, 0.0, 1.0)
+        if rad < 0.8 { continue }
         let x0 = clamp_i32((d.x - rad - 1.5).floor().to_i32(), 0, w - 1)
         let x1 = clamp_i32((d.x + rad + 1.5).ceil().to_i32(), 0, w - 1)
         let y0 = clamp_i32((d.y - rad * 1.1).floor().to_i32(), 0, h - 1)
@@ -636,10 +731,10 @@ pub fn render_titlebar_frame(
                         let r = clamp_f32(0.50 + 0.46 * nz + glint, 0.0, 1.0)
                         let g = clamp_f32(0.02 + glint * 0.78, 0.0, 1.0)
                         let b = clamp_f32(0.05 + glint * 0.80, 0.0, 1.0)
-                        let a = smoothstep_f32(1.0, 0.75, dist) * clamp_f32(0.75 + beat_src * 0.2, 0.0, 0.94)
+                        let a = smoothstep_f32(1.0, 0.75, dist) * clamp_f32(0.75 + beat_src * 0.2, 0.0, 0.94) * close_fade
                         fb[idx] = blend_over_premul(fb[idx], r, g, b, a)
                     } else {
-                        let ha = (1.0 - (dist - 1.0) / 0.25) * 0.16 * clamp_f32(beat_src, 0.2, 1.2)
+                        let ha = (1.0 - (dist - 1.0) / 0.25) * 0.16 * clamp_f32(beat_src, 0.2, 1.2) * close_fade
                         fb[idx] = blend_over_premul(fb[idx], 0.85, 0.03, 0.06, ha)
                     }
                 }
@@ -650,32 +745,42 @@ pub fn render_titlebar_frame(
     }
 
     // 4. Pixel-exact hollow perimeter-lit beat-reactive Caption Buttons!
+    //    Sequential boot ignition (— -> □ -> ×) & dramatic crimson flash on close!
     let r_close = clamp_f32(drop_w * 0.90, 0.0, 1.0)
     let r_max = clamp_f32(drop_w * 0.65, 0.0, 1.0)
     let r_min = clamp_f32(drop_w * 0.45, 0.0, 1.0)
 
-    if buttons.has_min {
+    let boot_min = smoothstep_f32(0.10, 0.45, open_p)
+    let boot_max = smoothstep_f32(0.28, 0.62, open_p)
+    let boot_cls = smoothstep_f32(0.45, 0.82, open_p)
+    let btn_gain = intensity * style_gain * close_fade * lerp_f32(0.50, 1.0, focus_k)
+
+    if buttons.has_min && boot_min > 0.01 {
+        let e_m = min_e + (if open_p < 1.0 { (1.0 - boot_min) * 0.35 + boot_min * 0.25 } else { 0.0 })
         render_caption_button(
             mut fb, w, h,
             buttons.min_x0, buttons.min_x1, buttons.min_y0, buttons.min_y1,
-            0, min_e, min_h, r_min,
-            intensity * style_gain, focused, time_sec,
+            0, e_m, min_h, r_min,
+            btn_gain * boot_min, focused_eff, time_sec,
         )
     }
-    if buttons.has_max {
+    if buttons.has_max && boot_max > 0.01 {
+        let e_x = max_e + (if open_p < 1.0 { (1.0 - boot_max) * 0.35 + boot_max * 0.25 } else { 0.0 })
         render_caption_button(
             mut fb, w, h,
             buttons.max_x0, buttons.max_x1, buttons.max_y0, buttons.max_y1,
-            1, max_e, max_h, r_max,
-            intensity * style_gain, focused, time_sec,
+            1, e_x, max_h, r_max,
+            btn_gain * boot_max, focused_eff, time_sec,
         )
     }
-    if buttons.has_close {
+    if buttons.has_close && boot_cls > 0.01 {
+        let c_hit = close_h + close_flash * 1.15
+        let c_e = close_e + close_flash * 0.95
         render_caption_button(
             mut fb, w, h,
             buttons.close_x0, buttons.close_x1, buttons.close_y0, buttons.close_y1,
-            2, close_e, close_h, r_close,
-            intensity * style_gain, focused, time_sec,
+            2, c_e, c_hit, r_close,
+            btn_gain * boot_cls, focused_eff, time_sec,
         )
     }
 }

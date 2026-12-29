@@ -25,6 +25,7 @@ pub struct TitleBarGeom {
     insert_after: u64
     want_topmost: bool
     focused: bool
+    is_zoomed: bool
     is_rtl: bool
     x: i32
     y: i32
@@ -135,6 +136,23 @@ pub fn shift_caption_result(res: UiaCaptionResult, dx: i32, dy: i32) -> UiaCapti
     }
 }
 
+pub fn anchor_caption_result(
+    res: UiaCaptionResult,
+    old_x: i32,
+    old_y: i32,
+    old_w: i32,
+    new_x: i32,
+    new_y: i32,
+    new_w: i32,
+    is_rtl: bool,
+) -> UiaCaptionResult {
+    // When restoring/resizing a window, pin cached caption buttons to the
+    // right edge (LTR) or left edge (RTL) immediately on frame 1!
+    let dx = if is_rtl { new_x - old_x } else { (new_x + new_w) - (old_x + old_w) }
+    let dy = new_y - old_y
+    shift_caption_result(res, dx, dy)
+}
+
 pub fn apply_uia_buttons(
     uia: UiaCaptionResult,
     bar_x: i32,
@@ -204,9 +222,25 @@ pub struct OverlaySlot {
     last_seen_tick: u64
     is_topmost: bool
     shown: bool
+    was_zoomed: bool
+    focus_anim: f32
+    open_anim: f32
+    closing: bool
+    close_anim: f32
+    last_x: i32
+    last_y: i32
+    last_w: i32
+    last_h: i32
+    last_buttons: CaptionButtons
 }
 
 pub fn OverlaySlot.empty() -> OverlaySlot {
+    let z_btns = CaptionButtons {
+        min_x0: 0, min_y0: 0, min_x1: 0, min_y1: 0,
+        max_x0: 0, max_y0: 0, max_x1: 0, max_y1: 0,
+        close_x0: 0, close_y0: 0, close_x1: 0, close_y1: 0,
+        has_min: false, has_max: false, has_close: false,
+    }
     OverlaySlot {
         active: false,
         target_hwnd: 0,
@@ -231,6 +265,16 @@ pub fn OverlaySlot.empty() -> OverlaySlot {
         last_seen_tick: 0,
         is_topmost: false,
         shown: false,
+        was_zoomed: false,
+        focus_anim: 0.45,
+        open_anim: 0.0,
+        closing: false,
+        close_anim: 0.0,
+        last_x: 0,
+        last_y: 0,
+        last_w: 0,
+        last_h: 0,
+        last_buttons: z_btns,
     }
 }
 
@@ -320,6 +364,9 @@ priv fn OverlaySlot.destroy(mut slot: OverlaySlot) needs { Win32 } {
     slot.det_cache = UiaCaptionResult.none()
     slot.is_topmost = false
     slot.shown = false
+    slot.closing = false
+    slot.close_anim = 0.0
+    slot.open_anim = 0.0
 }
 
 priv fn is_ignored_window_class(cls: str) -> bool {
@@ -606,7 +653,7 @@ priv fn OverlayManager.is_our_overlay(mgr: OverlayManager, hwnd: u64) -> bool {
 
 priv fn OverlayManager.find_or_alloc_slot(mut mgr: OverlayManager, target: u64) -> Option<u64> needs { Win32 } {
     for i in 0..mgr.slots.len() {
-        if mgr.slots[i].active && mgr.slots[i].target_hwnd == target {
+        if mgr.slots[i].active && !mgr.slots[i].closing && mgr.slots[i].target_hwnd == target {
             return .Some(i)
         }
     }
@@ -623,7 +670,7 @@ priv fn OverlayManager.find_or_alloc_slot(mut mgr: OverlayManager, target: u64) 
             let old_i: u64 = 0
             let old_t = mgr.slots[0].last_seen_tick
             for i in 1..mgr.slots.len() {
-                if mgr.slots[i].last_seen_tick < old_t {
+                if !mgr.slots[i].closing && mgr.slots[i].last_seen_tick < old_t {
                     old_t = mgr.slots[i].last_seen_tick
                     old_i = i
                 }
@@ -649,6 +696,11 @@ priv fn OverlayManager.find_or_alloc_slot(mut mgr: OverlayManager, target: u64) 
     mgr.slots[idx].det_from_vision = false
     mgr.slots[idx].is_topmost = false
     mgr.slots[idx].shown = false
+    mgr.slots[idx].was_zoomed = false
+    mgr.slots[idx].focus_anim = 0.45
+    mgr.slots[idx].open_anim = 0.0
+    mgr.slots[idx].closing = false
+    mgr.slots[idx].close_anim = 0.0
     .Some(idx)
 }
 
@@ -777,6 +829,7 @@ pub fn OverlayManager.collect_targets(mgr: OverlayManager, focus_only: bool, max
                                                 insert_after: ins,
                                                 want_topmost: want_top,
                                                 focused: is_focused,
+                                                is_zoomed: is_zoom,
                                                 is_rtl: is_rtl,
                                                 x: bx,
                                                 y: by,
@@ -811,7 +864,9 @@ pub fn OverlayManager.update_frame(
     focus_only: bool,
     enable_border_pulse: bool,
     time_sec: f32,
+    dt_in: f32,
 ) needs { Win32, std.Unsafe } {
+    let dt = clamp_f32(dt_in, 0.001, 0.06)
     mgr.tick += 1
     let cur_tick = mgr.tick
     let targets = mgr.collect_targets(focus_only, MAX_OVERLAYS)
@@ -821,30 +876,45 @@ pub fn OverlayManager.update_frame(
         let g = targets[ti]
         if g.focused { active_fg = g.hwnd }
         let .Some(si) = mgr.find_or_alloc_slot(g.hwnd) else { continue }
+        let was_hidden = !mgr.slots[si].shown
         mgr.slots[si].last_seen_tick = cur_tick
 
-        let pure_move = mgr.slots[si].det_cache.valid
-            && mgr.slots[si].det_w == g.w
-            && (mgr.slots[si].det_x != g.x || mgr.slots[si].det_y != g.y)
-        if pure_move {
-            let dx = g.x - mgr.slots[si].det_x
-            let dy = g.y - mgr.slots[si].det_y
-            mgr.slots[si].det_cache = shift_caption_result(mgr.slots[si].det_cache, dx, dy)
+        // Smooth boot/open overlay when a window opens or restores from minimized!
+        if was_hidden {
+            mgr.slots[si].open_anim = 0.0
+            mgr.slots[si].focus_anim = if g.focused { 0.85 } else { 0.35 }
+        } else {
+            mgr.slots[si].open_anim = clamp_f32(mgr.slots[si].open_anim + dt * 2.35, 0.0, 1.0)
+        }
+        // Snappy smooth focus crossfade (~110ms) so switching windows feels instant & silky!
+        let focus_target: f32 = if g.focused { 1.0 } else { 0.42 }
+        let f_alpha = clamp_f32(1.0 - (0.0 - dt * 16.0).exp(), 0.0, 1.0)
+        mgr.slots[si].focus_anim = mgr.slots[si].focus_anim + (focus_target - mgr.slots[si].focus_anim) * f_alpha
+
+        // Edge-anchor cached caption button rects immediately on ANY move, resize, or unmaximize!
+        let zoom_changed = mgr.slots[si].det_tick != 0 && mgr.slots[si].was_zoomed != g.is_zoomed
+        let geom_changed = mgr.slots[si].det_x != g.x || mgr.slots[si].det_y != g.y || mgr.slots[si].det_w != g.w
+        if mgr.slots[si].det_cache.valid && geom_changed {
+            mgr.slots[si].det_cache = anchor_caption_result(
+                mgr.slots[si].det_cache,
+                mgr.slots[si].det_x, mgr.slots[si].det_y, mgr.slots[si].det_w,
+                g.x, g.y, g.w, g.is_rtl,
+            )
             mgr.slots[si].det_x = g.x
             mgr.slots[si].det_y = g.y
         }
 
         let resized = mgr.slots[si].det_w != g.w
         let stale = cur_tick - mgr.slots[si].det_tick >= 240
-        let retry_vision = g.focused && !mgr.slots[si].det_cache.valid && (cur_tick - mgr.slots[si].det_tick >= 45)
-        let resize_ready = resized && (mgr.slots[si].det_tick == 0 || cur_tick - mgr.slots[si].det_tick >= 12)
+        let retry_vision = g.focused && !mgr.slots[si].det_cache.valid && (cur_tick - mgr.slots[si].det_tick >= 30)
+        let resize_ready = (resized || zoom_changed) && (mgr.slots[si].det_tick == 0 || cur_tick - mgr.slots[si].det_tick >= 8)
 
         if resize_ready || stale || retry_vision || mgr.slots[si].det_tick == 0 {
             let fr = Rect { left: g.x, top: g.y, right: g.x + g.w, bottom: g.y + 400 }
             let det = mgr.uia.query_caption_buttons(g.hwnd, fr, g.dpi, g.is_rtl)
             let used_vis = false
-            // Tier 2 vision probe (only hides overlay when cache is missing or width settled!)
-            if !det.valid && g.focused && (!mgr.slots[si].det_cache.valid || resize_ready) {
+            // Tier 2 vision probe (only hides overlay when cache is missing or width/zoom settled!)
+            if !det.valid && g.focused && (!mgr.slots[si].det_cache.valid || zoom_changed) {
                 let was_shown = mgr.slots[si].shown
                 if was_shown {
                     let _h = Win32.show_window(mgr.slots[si].overlay_hwnd, SW_HIDE)
@@ -855,7 +925,7 @@ pub fn OverlayManager.update_frame(
                     let _s = Win32.show_window(mgr.slots[si].overlay_hwnd, SW_SHOWNOACTIVATE)
                 }
             }
-            if det.valid || !mgr.slots[si].det_cache.valid || resize_ready {
+            if det.valid || !mgr.slots[si].det_cache.valid {
                 mgr.slots[si].det_cache = det
                 mgr.slots[si].det_from_vision = used_vis
             }
@@ -863,6 +933,7 @@ pub fn OverlayManager.update_frame(
             mgr.slots[si].det_y = g.y
             mgr.slots[si].det_w = g.w
             mgr.slots[si].det_tick = cur_tick
+            mgr.slots[si].was_zoomed = g.is_zoomed
         }
 
         let eff_h = g.h
@@ -887,15 +958,20 @@ pub fn OverlayManager.update_frame(
             mgr.slots[si].field_h = eff_h
         }
 
+        let anim = AnimState {
+            focus_blend: mgr.slots[si].focus_anim,
+            open_p: mgr.slots[si].open_anim,
+            close_p: 0.0,
+        }
         if mgr.slots[si].field is .Some(ref_field) {
-            render_titlebar_frame(
+            render_titlebar_frame_anim(
                 ref_field,
                 mut mgr.slots[si].fb.items.slice_mut(0, (g.w * eff_h).to_u64()),
                 audio,
                 eff_btns,
                 style_mode,
                 intensity,
-                g.focused,
+                anim,
                 time_sec,
             )
         }
@@ -917,7 +993,10 @@ pub fn OverlayManager.update_frame(
             0, pt_dst, sz, mgr.slots[si].hdc_mem, pt_src, 0, blend, ULW_ALPHA,
         )
 
-        let base_flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOMOVE
+        let pos_changed = mgr.slots[si].last_x != g.x || mgr.slots[si].last_y != g.y
+            || mgr.slots[si].last_w != g.w || mgr.slots[si].last_h != eff_h
+        let base_flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER
+            | (if pos_changed { 0 } else { SWP_NOSIZE | SWP_NOMOVE })
             | (if !mgr.slots[si].shown { SWP_SHOWWINDOW } else { 0 })
 
         if mgr.slots[si].is_topmost && !g.want_topmost {
@@ -927,16 +1006,76 @@ pub fn OverlayManager.update_frame(
         let _sp = Win32.set_window_pos(mgr.slots[si].overlay_hwnd, g.insert_after, g.x, g.y, g.w, eff_h, base_flags)
         mgr.slots[si].is_topmost = g.want_topmost
         mgr.slots[si].shown = true
+        mgr.slots[si].last_x = g.x
+        mgr.slots[si].last_y = g.y
+        mgr.slots[si].last_w = g.w
+        mgr.slots[si].last_h = eff_h
+        mgr.slots[si].last_buttons = eff_btns
     }
 
+    // Play dramatic blood-vein closing animation when ANY window closes (× / Alt+F4 / Exit)!
     for i in 0..mgr.slots.len() {
-        if mgr.slots[i].active && mgr.slots[i].last_seen_tick != cur_tick {
-            if Win32.is_window(mgr.slots[i].target_hwnd) == 0 {
-                mgr.slots[i].destroy()
+        if mgr.slots[i].active && (mgr.slots[i].closing || mgr.slots[i].last_seen_tick != cur_tick) {
+            if !mgr.slots[i].closing && Win32.is_window(mgr.slots[i].target_hwnd) == 0 {
+                if mgr.slots[i].shown && mgr.slots[i].field.is_some() && mgr.slots[i].last_w >= 120 && mgr.slots[i].last_h >= 18 {
+                    mgr.slots[i].closing = true
+                    mgr.slots[i].close_anim = 0.01
+                } else {
+                    mgr.slots[i].destroy()
+                    continue
+                }
+            }
+            if mgr.slots[i].closing {
+                mgr.slots[i].close_anim = mgr.slots[i].close_anim + dt * 2.25
+                if mgr.slots[i].close_anim >= 1.0 {
+                    mgr.slots[i].destroy()
+                    continue
+                }
+                let cx = mgr.slots[i].last_x
+                let cy = mgr.slots[i].last_y
+                let cw = mgr.slots[i].last_w
+                let ch = mgr.slots[i].last_h
+                let anim_c = AnimState {
+                    focus_blend: 1.0,
+                    open_p: 1.0,
+                    close_p: mgr.slots[i].close_anim,
+                }
+                if mgr.slots[i].field is .Some(ref_field) {
+                    render_titlebar_frame_anim(
+                        ref_field,
+                        mut mgr.slots[i].fb.items.slice_mut(0, (cw * ch).to_u64()),
+                        audio,
+                        mgr.slots[i].last_buttons,
+                        style_mode,
+                        intensity,
+                        anim_c,
+                        time_sec,
+                    )
+                }
+                let n_bytes = (cw * ch * 4).to_u64()
+                Win32.copy_mem(mgr.slots[i].ppv_bits, mgr.slots[i].fb.view_of(), n_bytes)
+                let pt_dst = Point { x: cx, y: cy }
+                let sz = Size { cx: cw, cy: ch }
+                let pt_src = Point { x: 0, y: 0 }
+                let blend = BlendFunction {
+                    blend_op: AC_SRC_OVER,
+                    blend_flags: 0,
+                    source_constant_alpha: 255,
+                    alpha_format: AC_SRC_ALPHA,
+                }
+                let _u = Win32.update_layered_window(
+                    mgr.slots[i].overlay_hwnd, 0, pt_dst, sz, mgr.slots[i].hdc_mem, pt_src, 0, blend, ULW_ALPHA,
+                )
+                let _sp = Win32.set_window_pos(
+                    mgr.slots[i].overlay_hwnd, HWND_TOPMOST, cx, cy, cw, ch,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW,
+                )
+                mgr.slots[i].is_topmost = true
             } else if mgr.slots[i].shown {
                 let _h = Win32.show_window(mgr.slots[i].overlay_hwnd, SW_HIDE)
                 mgr.slots[i].shown = false
                 mgr.slots[i].is_topmost = false
+                mgr.slots[i].open_anim = 0.0
             }
         }
     }

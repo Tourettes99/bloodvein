@@ -18,21 +18,33 @@ function Find-LatestDir([string]$Base, [string]$Filter = "*") {
     return $null
 }
 
-# Auto-detect MSVC Build Tools / Visual Studio 2022+ (unless LIB/INCLUDE already configured)
+# Auto-detect MSVC Build Tools / Visual Studio (unless LIB/INCLUDE already configured)
 if (-not $env:LIB -or -not ($env:LIB -match "ucrt")) {
-    $vsRoots = @(
-        "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools",
-        "${env:ProgramFiles}\Microsoft Visual Studio\2022\BuildTools",
-        "${env:ProgramFiles}\Microsoft Visual Studio\2022\Community",
-        "${env:ProgramFiles}\Microsoft Visual Studio\2022\Professional",
-        "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise"
-    )
     $msvc = $null
-    foreach ($root in $vsRoots) {
-        $cand = Find-LatestDir (Join-Path $root "VC\Tools\MSVC")
-        if ($cand -and (Test-Path (Join-Path $cand "lib\x64"))) {
-            $msvc = $cand
-            break
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        if ($vsPath) {
+            $cand = Find-LatestDir (Join-Path $vsPath "VC\Tools\MSVC")
+            if ($cand -and (Test-Path (Join-Path $cand "lib\x64"))) { $msvc = $cand }
+        }
+    }
+    if (-not $msvc) {
+        $vsRoots = @(
+            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools",
+            "${env:ProgramFiles}\Microsoft Visual Studio\2022\BuildTools",
+            "${env:ProgramFiles}\Microsoft Visual Studio\2022\Community",
+            "${env:ProgramFiles}\Microsoft Visual Studio\2022\Professional",
+            "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise",
+            "${env:ProgramFiles}\Microsoft Visual Studio\18\Enterprise",
+            "${env:ProgramFiles}\Microsoft Visual Studio\18\Community"
+        )
+        foreach ($root in $vsRoots) {
+            $cand = Find-LatestDir (Join-Path $root "VC\Tools\MSVC")
+            if ($cand -and (Test-Path (Join-Path $cand "lib\x64"))) {
+                $msvc = $cand
+                break
+            }
         }
     }
     $sdkRoot = "${env:ProgramFiles(x86)}\Windows Kits\10"
