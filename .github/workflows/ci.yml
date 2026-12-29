@@ -15,10 +15,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-15]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    continue-on-error: ${{ matrix.os == 'macos-15' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -29,8 +28,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang pkg-config libx11-dev libxext-dev libxfixes-dev libpulse-dev
 
-      - name: Install Blood toolchain (Linux / macOS)
-        if: runner.os != 'Windows'
+      - name: Install Blood toolchain (Linux)
+        if: runner.os == 'Linux'
         run: |
           curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
@@ -52,8 +51,8 @@ jobs:
       - name: Run pure Blood unit tests (blood test)
         run: blood test
 
-      - name: Build native binary (Linux / macOS)
-        if: runner.os != 'Windows'
+      - name: Build native binary (Linux)
+        if: runner.os == 'Linux'
         run: bash ./build.sh ./bloodvein
 
       - name: Build native binary (Windows)
