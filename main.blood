@@ -19,6 +19,7 @@ priv struct Config {
     list_windows: bool
     probe_audio: bool
     show_help: bool
+    show_version: bool
     max_frames: u64   // 0 = run indefinitely
 }
 
@@ -41,6 +42,7 @@ priv fn parse_args(args: Vec<str>) -> Config {
         list_windows: false,
         probe_audio: false,
         show_help: false,
+        show_version: false,
         max_frames: 0,
     }
     let i: u64 = 0
@@ -62,6 +64,8 @@ priv fn parse_args(args: Vec<str>) -> Config {
             cfg.probe_audio = true
         } else if a == "--help" || a == "-h" {
             cfg.show_help = true
+        } else if a == "--version" || a == "-v" {
+            cfg.show_version = true
         } else if a == "--intensity" && i + 1 < args.len() {
             i += 1
             let v = try { std.num.parse_f64(args[i])? } catch { _ => 1.0 }
@@ -296,6 +300,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 
     if cfg.show_help {
         print_help()
+        return 0
+    }
+    if cfg.show_version {
+        println_out("BloodVein v0.5.0")
         return 0
     }
 

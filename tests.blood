@@ -345,3 +345,33 @@ test "edge-anchored scaling keeps left and right corner veins unstretched and pr
         }
     }
 }
+
+test "height-clamped rim keeps short dialog titles clear and right halo stays within dst_w" {
+    // Tall 104px field scaled onto a compact 36px dialog must clamp eff_rim_h so text corridor stays clear!
+    let tall_field = build_title_vein_field(5678, 1280, 104)
+    let dst_w: i32 = 480
+    let dst_h: i32 = 36
+    let stride: i32 = 512
+    let fb = Vec.filled<u32>((stride * dst_h).to_u64(), 0u32)
+    let btns = CaptionButtons {
+        min_x0: 340, min_y0: 0, min_x1: 386, min_y1: 34,
+        max_x0: 386, max_y0: 0, max_x1: 432, max_y1: 34,
+        close_x0: 432, close_y0: 0, close_x1: 480, close_y1: 34,
+        has_min: true, has_max: true, has_close: true,
+    }
+    let a = AudioState.zero()
+    a.signal_present = true
+    a.bass = 1.0
+    a.treble = 1.0
+    a.close_hit = 1.0
+    render_titlebar_frame_scaled(tall_field, mut fb.items.slice_mut(0, (stride * dst_h).to_u64()), dst_w, dst_h, stride, a, btns, 1, 1.2, AnimState.steady(true), 0.7)
+    // Center title band y=20..34 over x=80..320 must be strictly alpha == 0!
+    assert sum_region_alpha(fb.view_of(), stride, 80, 320, 20, 34) == 0
+    // Right-edge close halo must NEVER leak past dst_w into unused stride padding!
+    for y in 0..dst_h {
+        let row = (y * stride).to_u64()
+        for x in dst_w..stride {
+            assert fb[row + x.to_u64()] == 0
+        }
+    }
+}

@@ -20,7 +20,7 @@
 
 ## How It Reacts
 
-All DSP runs in pure Blood (`dsp.blood`) using a **1024-point Cooley-Tukey Radix-2 FFT** with a Hann window, adaptive per-band AGC (tracks both quiet and loud songs cleanly), spectral-flux onset detection, and a resting cardiac lub-dub pulse when silent:
+All DSP runs in pure Blood (`dsp.blood`) using a **1024-point Cooley-Tukey Radix-2 FFT** with a Hann window, automatic integer decimation for high sample rates (`192 kHz → 48 kHz`, `96 kHz → 48 kHz`), energy-preserving multichannel downmixing (5.1/7.1/spatial headphones), adaptive per-band AGC (NaN-safe for long sessions), spectral-flux onset detection, and a resting cardiac lub-dub pulse when silent:
 
 | Visual Element | Frequency Band | Reaction |
 |---|---|---|
@@ -133,6 +133,7 @@ blood test
 | `--list-windows` | Print detected windows, DPI, and caption button bounding boxes |
 | `--probe-audio` | Probe live audio loopback capture and print band telemetry |
 | `--frames <N>` | Render `N` frames and exit cleanly |
+| `--version` / `-v` | Print version and exit |
 
 **Global hotkeys (Windows):**
 - `Ctrl+Alt+B` — Toggle veins ON/OFF

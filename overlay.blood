@@ -231,6 +231,7 @@ pub struct OverlaySlot {
     last_y: i32
     last_w: i32
     last_h: i32
+    last_dpi: u32
     last_insert_after: u64
     resize_idle: u32
     det_needs_reprobe: bool
@@ -277,6 +278,7 @@ pub fn OverlaySlot.empty() -> OverlaySlot {
         last_y: 0,
         last_w: 0,
         last_h: 0,
+        last_dpi: 0,
         last_insert_after: 0,
         resize_idle: 0,
         det_needs_reprobe: true,
@@ -682,12 +684,17 @@ priv fn OverlayManager.find_or_alloc_slot(mut mgr: OverlayManager, target: u64) 
     let idx = match pick {
         .Some(v) => v,
         .None => {
+            // Never evict a slot playing a closing animation if any non-closing slot exists!
+            let found_nc = false
             let old_i: u64 = 0
-            let old_t = mgr.slots[0].last_seen_tick
-            for i in 1..mgr.slots.len() {
-                if !mgr.slots[i].closing && mgr.slots[i].last_seen_tick < old_t {
-                    old_t = mgr.slots[i].last_seen_tick
-                    old_i = i
+            let old_t: u64 = 0
+            for i in 0..mgr.slots.len() {
+                if !mgr.slots[i].closing {
+                    if !found_nc || mgr.slots[i].last_seen_tick < old_t {
+                        found_nc = true
+                        old_t = mgr.slots[i].last_seen_tick
+                        old_i = i
+                    }
                 }
             }
             mgr.slots[old_i].destroy()
@@ -717,6 +724,7 @@ priv fn OverlayManager.find_or_alloc_slot(mut mgr: OverlayManager, target: u64) 
     mgr.slots[idx].closing = false
     mgr.slots[idx].close_anim = 0.0
     mgr.slots[idx].last_w = 0
+    mgr.slots[idx].last_dpi = 0
     mgr.slots[idx].last_insert_after = 0
     mgr.slots[idx].resize_idle = 0
     mgr.slots[idx].det_needs_reprobe = true
@@ -929,9 +937,14 @@ pub fn OverlayManager.update_frame(
         }
 
         let actively_resizing = mgr.slots[si].last_w != 0 && mgr.slots[si].last_w != g.w
-        if actively_resizing || zoom_changed {
+        let dpi_changed = mgr.slots[si].last_dpi != 0 && mgr.slots[si].last_dpi != g.dpi
+        if actively_resizing || zoom_changed || dpi_changed {
             mgr.slots[si].resize_idle = 0
             mgr.slots[si].det_needs_reprobe = true
+            if dpi_changed {
+                mgr.slots[si].det_cache = UiaCaptionResult.none()
+                mgr.slots[si].field = .None
+            }
         } else {
             if mgr.slots[si].resize_idle < 100 {
                 mgr.slots[si].resize_idle = mgr.slots[si].resize_idle + 1
@@ -1056,6 +1069,7 @@ pub fn OverlayManager.update_frame(
         mgr.slots[si].last_y = g.y
         mgr.slots[si].last_w = g.w
         mgr.slots[si].last_h = eff_h
+        mgr.slots[si].last_dpi = g.dpi
         mgr.slots[si].last_buttons = eff_btns
     }
 

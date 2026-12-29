@@ -181,6 +181,8 @@ pub fn WasapiEngine.stop_stream(mut eng: WasapiEngine) needs { Win32, std.Unsafe
         let _hr = com_invoke(eng.mem, eng.p_client, 11, 0)
     }
     eng.started = false
+    eng.decim_acc = 0.0
+    eng.decim_cnt = 0
     if eng.p_mixfmt != 0 {
         Win32.co_task_mem_free(eng.p_mixfmt)
         eng.p_mixfmt = 0
@@ -513,7 +515,11 @@ pub fn WasapiEngine.update(mut eng: WasapiEngine, dt_in: f32, time_sec: f64, dem
         let e_mid = eng.fft.band_energy(sr, 680.0, 2650.0)
         let e_tr = eng.fft.band_energy(sr, 2650.0, 12500.0)
 
-        // Responsive adaptive per-band AGC so quiet AND loud tracks hit cleanly!
+        // Responsive adaptive per-band AGC (NaN-safe for long-running sessions!)
+        if eng.peak_bass != eng.peak_bass { eng.peak_bass = 0.015 }
+        if eng.peak_low_mid != eng.peak_low_mid { eng.peak_low_mid = 0.012 }
+        if eng.peak_mid != eng.peak_mid { eng.peak_mid = 0.008 }
+        if eng.peak_treble != eng.peak_treble { eng.peak_treble = 0.005 }
         let decay = clamp_f32(1.0 - dt * 0.34, 0.88, 0.999)
         eng.peak_bass = if e_bass > eng.peak_bass { lerp_f32(eng.peak_bass, e_bass, 0.55) } else { eng.peak_bass * decay }
         eng.peak_low_mid = if e_lm > eng.peak_low_mid { lerp_f32(eng.peak_low_mid, e_lm, 0.55) } else { eng.peak_low_mid * decay }

@@ -363,7 +363,8 @@ priv fn sd_rounded_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: 
 
 priv fn render_caption_button(
     mut fb: [u32],
-    w: i32,
+    stride: i32,
+    max_w: i32,
     h: i32,
     bx0: i32,
     bx1: i32,
@@ -379,8 +380,8 @@ priv fn render_caption_button(
 ) {
     if bx1 <= bx0 + 8 || by1 <= by0 + 8 { return }
     let pad = 6
-    let rx0 = clamp_i32(bx0 - pad, 0, w - 1)
-    let rx1 = clamp_i32(bx1 + pad, 0, w - 1)
+    let rx0 = clamp_i32(bx0 - pad, 0, max_w - 1)
+    let rx1 = clamp_i32(bx1 + pad, 0, max_w - 1)
     let ry0 = clamp_i32(by0 - pad, 0, h - 1)
     let ry1 = clamp_i32(by1 + pad, 0, h - 1)
 
@@ -423,7 +424,7 @@ priv fn render_caption_button(
     let y = ry0
     while y <= ry1 {
         let fy = y.to_f32() + 0.5
-        let row = (y * w).to_u64()
+        let row = (y * stride).to_u64()
         let x = rx0
         while x <= rx1 {
             let fx = x.to_f32() + 0.5
@@ -631,9 +632,9 @@ pub fn render_titlebar_frame_scaled(
         0.96
     }
 
-    // 1. Sleek pulsing arterial top rim (3px, sweeps outward on boot / rushes inward on close!)
+    // 1. Sleek pulsing arterial top rim (3px soft wet sheen, sweeps outward on boot / rushes inward on close!)
     let edge_a_base = clamp_f32(0.18 + bass * 0.46 + drop_w * 0.24, 0.0, 0.90) * close_fade
-    let edge_r = clamp_f32(0.72 + bass * 0.28 + close_flash * 0.28, 0.0, 1.0)
+    let edge_r = clamp_f32(0.76 + bass * 0.24 + close_flash * 0.24, 0.0, 1.0)
     let edge_g = clamp_f32(0.03 + drop_w * 0.10 + close_flash * 0.22, 0.0, 0.45)
     let edge_b = clamp_f32(0.06 + bass * 0.05 + close_flash * 0.14, 0.0, 0.38)
     let st_u = stride.to_u64()
@@ -659,17 +660,24 @@ pub fn render_titlebar_frame_scaled(
         let ea = clamp_f32(edge_a_base * env, 0.0, 0.92)
         if ea > 0.005 {
             fb[x] = pack_premul_bgra(edge_r, edge_g, edge_b, ea)
-            if h > 3 { fb[st_u + x] = pack_premul_bgra(edge_r * 0.82, edge_g * 0.6, edge_b * 0.6, ea * 0.58) }
-            if h > 5 { fb[st_u * 2 + x] = pack_premul_bgra(edge_r * 0.68, edge_g * 0.4, edge_b * 0.4, ea * 0.26) }
+            if h > 3 { fb[st_u + x] = pack_premul_bgra(edge_r * 0.84, edge_g * 0.55, edge_b * 0.55, ea * 0.52) }
+            if h > 5 { fb[st_u * 2 + x] = pack_premul_bgra(edge_r * 0.68, edge_g * 0.35, edge_b * 0.35, ea * 0.22) }
+            if h > 7 { fb[st_u * 3 + x] = pack_premul_bgra(edge_r * 0.56, edge_g * 0.25, edge_b * 0.25, ea * 0.09) }
         }
     }
 
-    // 2. Shade sparse pre-baked top-rim & corner veins with edge-anchored live scaling!
+    // 2. Shade sparse pre-baked top-rim & corner veins with edge-anchored live scaling
+    //    and height-clamped readability fade (prevents tall-window veins bleeding onto short dialogs!).
     let lx: f32 = -0.34
     let ly: f32 = -0.62
     let lz: f32 = 0.71
     let wp = audio.wave_phase * 2.4 + close_p * 9.0
-    let rim_fade_end = field.rim_h * 1.45
+    let eff_rim_h = if field.rim_h < clamp_f32(h.to_f32() * 0.34, 10.0, 22.0) {
+        field.rim_h
+    } else {
+        clamp_f32(h.to_f32() * 0.34, 10.0, 22.0)
+    }
+    let rim_fade_end = eff_rim_h * 1.45
     let n_active = field.active_idx.len()
     let fw_u = field.w.to_u64()
 
@@ -682,7 +690,7 @@ pub fn render_titlebar_frame_scaled(
         if px_dst < 0 || px_dst >= w { continue }
 
         let py = py_i.to_f32()
-        let fade_y = smoothstep_f32(rim_fade_end, field.rim_h * 0.35, py)
+        let fade_y = smoothstep_f32(rim_fade_end, eff_rim_h * 0.35, py)
         if fade_y <= 0.03 { continue }
 
         let u = px_dst.to_f32() * inv_w
@@ -740,8 +748,8 @@ pub fn render_titlebar_frame_scaled(
             let g = (0.015 + 0.032 * ndl) * tex + glow * 0.08 + spec * 0.68 + anim_glow * 0.16
             let b = (0.032 + 0.052 * (1.0 - oxy * 0.6)) * tex + glow * 0.06 + spec * 0.72 + anim_glow * 0.12
 
-            let edge_aa = smoothstep_f32(1.0, 0.70, r_dyn)
-            let rim_dark = lerp_f32(0.50, 1.0, nz)
+            let edge_aa = smoothstep_f32(1.06, 0.62, r_dyn)
+            let rim_dark = lerp_f32(0.48, 1.0, nz)
             let a = clamp_f32(edge_aa * (0.64 + dp * 0.28 + bass * 0.14) * clamp_f32(gain, 0.35, 1.25) * fade_y * anim_mask * close_fade, 0.0, 0.95)
             fb[idx] = blend_over_premul(fb[idx], r * rim_dark, g * rim_dark, b * rim_dark, a)
         } else {
@@ -761,6 +769,7 @@ pub fn render_titlebar_frame_scaled(
     let drop_n = field.drops.len()
     for di in 0..drop_n {
         let d = field.drops[di]
+        if d.y > eff_rim_h * 1.15 { continue }
         let dx_pos = if d.is_right { w.to_f32() - (field.w.to_f32() - d.x) } else { d.x }
         if dx_pos < 2.0 || dx_pos >= (w - 2).to_f32() { continue }
         let beat_src = if d.is_right { bass * 0.75 + close_e * 0.45 } else { bass }
@@ -816,7 +825,7 @@ pub fn render_titlebar_frame_scaled(
     if buttons.has_min && boot_min > 0.01 {
         let e_m = min_e + (if open_p < 1.0 { (1.0 - boot_min) * 0.35 + boot_min * 0.25 } else { 0.0 })
         render_caption_button(
-            mut fb, stride, h,
+            mut fb, stride, w, h,
             clamp_i32(buttons.min_x0, 0, w), clamp_i32(buttons.min_x1, 0, w),
             buttons.min_y0, buttons.min_y1,
             0, e_m, min_h, r_min,
@@ -826,7 +835,7 @@ pub fn render_titlebar_frame_scaled(
     if buttons.has_max && boot_max > 0.01 {
         let e_x = max_e + (if open_p < 1.0 { (1.0 - boot_max) * 0.35 + boot_max * 0.25 } else { 0.0 })
         render_caption_button(
-            mut fb, stride, h,
+            mut fb, stride, w, h,
             clamp_i32(buttons.max_x0, 0, w), clamp_i32(buttons.max_x1, 0, w),
             buttons.max_y0, buttons.max_y1,
             1, e_x, max_h, r_max,
@@ -837,7 +846,7 @@ pub fn render_titlebar_frame_scaled(
         let c_hit = close_h + close_flash * 1.15
         let c_e = close_e + close_flash * 0.95
         render_caption_button(
-            mut fb, stride, h,
+            mut fb, stride, w, h,
             clamp_i32(buttons.close_x0, 0, w), clamp_i32(buttons.close_x1, 0, w),
             buttons.close_y0, buttons.close_y1,
             2, c_e, c_hit, r_close,
