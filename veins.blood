@@ -541,10 +541,54 @@ pub fn render_titlebar_frame_anim(
     anim: AnimState,
     time_sec: f32,
 ) {
-    let w = field.w
-    let h = field.h
-    let total = (w * h).to_u64()
-    for i in 0..total {
+    render_titlebar_frame_scaled(
+        field, mut fb, field.w, field.h, field.w,
+        audio, buttons, style_mode, intensity, anim, time_sec,
+    )
+}
+
+pub fn map_edge_anchored_x(x_src: i32, field_w: i32, dst_w: i32) -> i32 {
+    if field_w <= 0 || dst_w <= 0 { return -1 }
+    if field_w == dst_w { return x_src }
+    let left_keep = (field_w * 42) / 100
+    let right_start = field_w - left_keep
+    let half_dst = dst_w / 2
+    if dst_w < field_w {
+        // Shrinking: pin left corner veins to left edge, right corner veins to right edge!
+        if x_src < half_dst && x_src < left_keep { return x_src }
+        let from_r = field_w - x_src
+        if from_r <= (dst_w - half_dst) && x_src >= right_start { return dst_w - from_r }
+        return -1
+    }
+    // Growing: keep left & right corner veins 1:1 unstretched, linearly span middle!
+    if x_src < left_keep { return x_src }
+    if x_src >= right_start { return dst_w - (field_w - x_src) }
+    let mid_src = right_start - left_keep
+    let mid_dst = dst_w - left_keep * 2
+    if mid_src <= 0 || mid_dst <= 0 { return -1 }
+    left_keep + ((x_src - left_keep) * mid_dst) / mid_src
+}
+
+pub fn render_titlebar_frame_scaled(
+    field: TitleVeinField,
+    mut fb: [u32],
+    dst_w: i32,
+    dst_h: i32,
+    dst_stride: i32,
+    audio: AudioState,
+    buttons: CaptionButtons,
+    style_mode: u32,
+    intensity: f32,
+    anim: AnimState,
+    time_sec: f32,
+) {
+    let w = dst_w
+    let h = dst_h
+    let stride = dst_stride
+    if w <= 0 || h <= 0 || stride < w { return }
+    let clear_n = (stride * h).to_u64()
+    let lim = if clear_n < fb.len() { clear_n } else { fb.len() }
+    for i in 0..lim {
         fb[i] = 0
     }
 
@@ -592,16 +636,15 @@ pub fn render_titlebar_frame_anim(
     let edge_r = clamp_f32(0.72 + bass * 0.28 + close_flash * 0.28, 0.0, 1.0)
     let edge_g = clamp_f32(0.03 + drop_w * 0.10 + close_flash * 0.22, 0.0, 0.45)
     let edge_b = clamp_f32(0.06 + bass * 0.05 + close_flash * 0.14, 0.0, 0.38)
+    let st_u = stride.to_u64()
     for x in 0..w.to_u64() {
         let u = x.to_f32() * inv_w
         let env: f32 = 1.0
         if open_p < 0.999 {
-            // Boot grows smoothly from both corners inward toward center!
             let d_edge = if u < 0.5 { u * 2.0 } else { (1.0 - u) * 2.0 }
             env = env * smoothstep_f32(open_ease * 1.18 + 0.02, open_ease * 1.18 - 0.18, d_edge)
         }
         if is_closing {
-            // Closing shockwave originates at × and then retracts back into ×!
             let d_close = (u - close_cx_u).abs()
             if close_p < 0.38 {
                 let wf = close_p / 0.38
@@ -616,29 +659,33 @@ pub fn render_titlebar_frame_anim(
         let ea = clamp_f32(edge_a_base * env, 0.0, 0.92)
         if ea > 0.005 {
             fb[x] = pack_premul_bgra(edge_r, edge_g, edge_b, ea)
-            if h > 3 { fb[w.to_u64() + x] = pack_premul_bgra(edge_r * 0.82, edge_g * 0.6, edge_b * 0.6, ea * 0.58) }
-            if h > 5 { fb[w.to_u64() * 2 + x] = pack_premul_bgra(edge_r * 0.68, edge_g * 0.4, edge_b * 0.4, ea * 0.26) }
+            if h > 3 { fb[st_u + x] = pack_premul_bgra(edge_r * 0.82, edge_g * 0.6, edge_b * 0.6, ea * 0.58) }
+            if h > 5 { fb[st_u * 2 + x] = pack_premul_bgra(edge_r * 0.68, edge_g * 0.4, edge_b * 0.4, ea * 0.26) }
         }
     }
 
-    // 2. Shade sparse pre-baked top-rim & corner veins with smooth downward fade
-    //    so everything below the top rim stays 100% razor-sharp & readable!
+    // 2. Shade sparse pre-baked top-rim & corner veins with edge-anchored live scaling!
     let lx: f32 = -0.34
     let ly: f32 = -0.62
     let lz: f32 = 0.71
     let wp = audio.wave_phase * 2.4 + close_p * 9.0
     let rim_fade_end = field.rim_h * 1.45
     let n_active = field.active_idx.len()
+    let fw_u = field.w.to_u64()
 
     for k in 0..n_active {
-        let idx = field.active_idx[k].to_u64()
-        let py = (idx / w.to_u64()).to_f32()
-        let px_i = (idx % w.to_u64()).to_f32()
-        // Smooth readability fade below the top rim strip!
+        let src_idx = field.active_idx[k].to_u64()
+        let py_i = (src_idx / fw_u).to_i32()
+        if py_i >= h { continue }
+        let px_src = (src_idx % fw_u).to_i32()
+        let px_dst = map_edge_anchored_x(px_src, field.w, w)
+        if px_dst < 0 || px_dst >= w { continue }
+
+        let py = py_i.to_f32()
         let fade_y = smoothstep_f32(rim_fade_end, field.rim_h * 0.35, py)
         if fade_y <= 0.03 { continue }
 
-        let u = px_i * inv_w
+        let u = px_dst.to_f32() * inv_w
         let anim_mask: f32 = 1.0
         let anim_glow: f32 = 0.0
         if open_p < 0.999 {
@@ -674,6 +721,7 @@ pub fn render_titlebar_frame_anim(
 
         let expand = 1.0 + clamp_f32(bass * 0.34 + surge * 0.22 + close_flash * 0.32, 0.0, 0.82) * dp
         let r_dyn = rn / expand
+        let idx = py_i.to_u64() * st_u + px_dst.to_u64()
 
         if r_dyn <= 1.0 {
             let nz = (clamp_f32(1.0 - r_dyn * r_dyn, 0.0, 1.0)).sqrt()
@@ -709,25 +757,27 @@ pub fn render_titlebar_frame_anim(
         }
     }
 
-    // 3. Subtle bass-reactive glistening droplets along top-rim corners
+    // 3. Subtle bass-reactive glistening droplets anchored to left/right corners
     let drop_n = field.drops.len()
     for di in 0..drop_n {
         let d = field.drops[di]
+        let dx_pos = if d.is_right { w.to_f32() - (field.w.to_f32() - d.x) } else { d.x }
+        if dx_pos < 2.0 || dx_pos >= (w - 2).to_f32() { continue }
         let beat_src = if d.is_right { bass * 0.75 + close_e * 0.45 } else { bass }
         let rad = d.radius * (0.78 + clamp_f32(beat_src * 0.46, 0.0, 0.60)) * clamp_f32(open_ease * close_fade, 0.0, 1.0)
         if rad < 0.8 { continue }
-        let x0 = clamp_i32((d.x - rad - 1.5).floor().to_i32(), 0, w - 1)
-        let x1 = clamp_i32((d.x + rad + 1.5).ceil().to_i32(), 0, w - 1)
+        let x0 = clamp_i32((dx_pos - rad - 1.5).floor().to_i32(), 0, w - 1)
+        let x1 = clamp_i32((dx_pos + rad + 1.5).ceil().to_i32(), 0, w - 1)
         let y0 = clamp_i32((d.y - rad * 1.1).floor().to_i32(), 0, h - 1)
         let y1 = clamp_i32((d.y + rad * 0.95).ceil().to_i32(), 0, h - 1)
         let y = y0
         while y <= y1 {
             let fy = y.to_f32() + 0.5
-            let row = (y * w).to_u64()
+            let row = y.to_u64() * st_u
             let x = x0
             while x <= x1 {
                 let fx = x.to_f32() + 0.5
-                let dx = (fx - d.x) / rad
+                let dx = (fx - dx_pos) / rad
                 let dy = (fy - d.y) / (rad * 0.92)
                 let dist = (dx * dx + dy * dy).sqrt()
                 if dist <= 1.25 {
@@ -753,7 +803,7 @@ pub fn render_titlebar_frame_anim(
     }
 
     // 4. Pixel-exact hollow perimeter-lit beat-reactive Caption Buttons!
-    //    Sequential boot ignition (— -> □ -> ×) & dramatic crimson flash on close!
+    //    Use row stride `stride` so bucketed DIBs NEVER skew or glitch while scaling!
     let r_close = clamp_f32(drop_w * 0.90, 0.0, 1.0)
     let r_max = clamp_f32(drop_w * 0.65, 0.0, 1.0)
     let r_min = clamp_f32(drop_w * 0.45, 0.0, 1.0)
@@ -766,8 +816,9 @@ pub fn render_titlebar_frame_anim(
     if buttons.has_min && boot_min > 0.01 {
         let e_m = min_e + (if open_p < 1.0 { (1.0 - boot_min) * 0.35 + boot_min * 0.25 } else { 0.0 })
         render_caption_button(
-            mut fb, w, h,
-            buttons.min_x0, buttons.min_x1, buttons.min_y0, buttons.min_y1,
+            mut fb, stride, h,
+            clamp_i32(buttons.min_x0, 0, w), clamp_i32(buttons.min_x1, 0, w),
+            buttons.min_y0, buttons.min_y1,
             0, e_m, min_h, r_min,
             btn_gain * boot_min, focused_eff, time_sec,
         )
@@ -775,8 +826,9 @@ pub fn render_titlebar_frame_anim(
     if buttons.has_max && boot_max > 0.01 {
         let e_x = max_e + (if open_p < 1.0 { (1.0 - boot_max) * 0.35 + boot_max * 0.25 } else { 0.0 })
         render_caption_button(
-            mut fb, w, h,
-            buttons.max_x0, buttons.max_x1, buttons.max_y0, buttons.max_y1,
+            mut fb, stride, h,
+            clamp_i32(buttons.max_x0, 0, w), clamp_i32(buttons.max_x1, 0, w),
+            buttons.max_y0, buttons.max_y1,
             1, e_x, max_h, r_max,
             btn_gain * boot_max, focused_eff, time_sec,
         )
@@ -785,8 +837,9 @@ pub fn render_titlebar_frame_anim(
         let c_hit = close_h + close_flash * 1.15
         let c_e = close_e + close_flash * 0.95
         render_caption_button(
-            mut fb, w, h,
-            buttons.close_x0, buttons.close_x1, buttons.close_y0, buttons.close_y1,
+            mut fb, stride, h,
+            clamp_i32(buttons.close_x0, 0, w), clamp_i32(buttons.close_x1, 0, w),
+            buttons.close_y0, buttons.close_y1,
             2, c_e, c_hit, r_close,
             btn_gain * boot_cls, focused_eff, time_sec,
         )

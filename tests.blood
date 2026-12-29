@@ -305,3 +305,43 @@ test "caption name classifier matches exact localized names and rejects toolbar 
     assert classify_caption_name("restore defaults") == -1
     assert classify_caption_name("luk fane") == -1
 }
+
+test "edge-anchored scaling keeps left and right corner veins unstretched and premul valid" {
+    assert map_edge_anchored_x(24, 1600, 900) == 24
+    assert map_edge_anchored_x(1560, 1600, 900) == 860
+    assert map_edge_anchored_x(24, 900, 1600) == 24
+    assert map_edge_anchored_x(860, 900, 1600) == 1560
+    assert map_edge_anchored_x(800, 1600, 600) == -1
+
+    let field = build_title_vein_field(1234, 1600, 64)
+    let dst_w: i32 = 900
+    let dst_h: i32 = 64
+    let stride: i32 = 1024
+    let fb = Vec.filled<u32>((stride * dst_h).to_u64(), 0u32)
+    let btns = CaptionButtons {
+        min_x0: 700, min_y0: 4, min_x1: 760, min_y1: 58,
+        max_x0: 765, max_y0: 4, max_x1: 825, max_y1: 58,
+        close_x0: 830, close_y0: 4, close_x1: 900, close_y1: 58,
+        has_min: true, has_max: true, has_close: true,
+    }
+    let a = AudioState.zero()
+    a.signal_present = true
+    a.bass = 0.8
+    render_titlebar_frame_scaled(field, mut fb.items.slice_mut(0, (stride * dst_h).to_u64()), dst_w, dst_h, stride, a, btns, 0, 1.0, AnimState.steady(true), 0.5)
+    assert sum_alpha(fb.view_of()) > 0
+    // Verify unused stride padding stayed strictly 0 alpha and every pixel is premultiplied!
+    for y in 0..dst_h {
+        let row = (y * stride).to_u64()
+        for x in dst_w..stride {
+            assert fb[row + x.to_u64()] == 0
+        }
+        for x in 0..dst_w {
+            let px = fb[row + x.to_u64()]
+            let al = (px >> 24) & 0xFF
+            let r = (px >> 16) & 0xFF
+            let g = (px >> 8) & 0xFF
+            let b = px & 0xFF
+            assert r <= al && g <= al && b <= al
+        }
+    }
+}
