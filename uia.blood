@@ -102,10 +102,9 @@ priv fn uia_release(mem: u64, obj: u64) needs { Win32, std.Unsafe } {
     }
 }
 
-priv fn classify_caption_name(name: str) -> i32 {
+pub fn classify_caption_name(name: str) -> i32 {
     if name == "minimize" || name == "minimer" || name == "minim?r" || name == "minimieren" || name == "minimiser" || name == "minimizar"
-        || name == "minimera" || name == "minimer vindue" || name == "minimize window"
-        || name.starts_with("minimize") || name.starts_with("minimer") {
+        || name == "minimera" || name == "minimer vindue" || name == "minimize window" {
         return 0
     }
     if name == "maximize" || name == "restore" || name == "restore down"
@@ -115,14 +114,12 @@ priv fn classify_caption_name(name: str) -> i32 {
         || name == "maximizar" || name == "restaurar"
         || name == "maximera" || name == "aterstall" || name == "?terst?ll"
         || name == "maximize window" || name == "restore window"
-        || name == "maksimer vindue" || name == "gendan vindue"
-        || name.starts_with("maximize") || name.starts_with("maksimer") || name.starts_with("restore") || name.starts_with("gendan") {
+        || name == "maksimer vindue" || name == "maksim?r vindue" || name == "gendan vindue" {
         return 1
     }
     if name == "close" || name == "luk" || name == "schliessen" || name == "schlie?en"
         || name == "fermer" || name == "cerrar" || name == "stang" || name == "st?ng"
-        || name == "close window" || name == "luk vindue"
-        || name.starts_with("close") || name.starts_with("luk") {
+        || name == "close window" || name == "luk vindue" {
         return 2
     }
     -1

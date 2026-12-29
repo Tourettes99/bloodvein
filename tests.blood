@@ -286,3 +286,22 @@ test "boot open and x-close blood vein animations keep premul alpha valid and ev
         assert r <= al && g <= al && b <= al
     }
 }
+
+test "caption name classifier matches exact localized names and rejects toolbar buttons" {
+    assert classify_caption_name("minimize") == 0
+    assert classify_caption_name("minimer") == 0
+    assert classify_caption_name("maximize") == 1
+    assert classify_caption_name("maksim?r") == 1
+    assert classify_caption_name("gendan ned") == 1
+    assert classify_caption_name("restore") == 1
+    assert classify_caption_name("close") == 2
+    assert classify_caption_name("luk") == 2
+    assert classify_caption_name("st?ng") == 2
+
+    // Must NEVER false-match toolbar/tab buttons like Antigravity's 'Maximize Pane' or Chrome's 'Close tab'!
+    assert classify_caption_name("maximize pane") == -1
+    assert classify_caption_name("close tab") == -1
+    assert classify_caption_name("minimize ribbon") == -1
+    assert classify_caption_name("restore defaults") == -1
+    assert classify_caption_name("luk fane") == -1
+}
