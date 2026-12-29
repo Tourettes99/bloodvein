@@ -1,0 +1,83 @@
+namespace bloodvein
+
+// ---------------------------------------------------------------------------
+// 100% Pure Blood macOS Backend (EXPERIMENTAL — Permission & DSP Runner)
+// Runtime-tested status: Windows 11 is verified live.
+// On macOS, floating borderless AppKit NSWindow overlays and ScreenCaptureKit
+// system audio loopback require Objective-C runtime wiring + user permissions:
+//   - Accessibility permission (for window/traffic-light bounds via AXUIElement)
+//   - Screen Recording permission (for ScreenCaptureKit loopback & pixel vision)
+// This module probes those permissions directly via CoreGraphics/ApplicationServices
+// and runs the full pure-Blood 1024-pt FFT + vascular frame renderer in --demo mode.
+// ---------------------------------------------------------------------------
+
+pub extern service MacNative {
+    fn ax_is_process_trusted() -> u8 = "AXIsProcessTrusted"
+    fn cg_preflight_screen_capture() -> u8 = "CGPreflightScreenCaptureAccess"
+    fn mac_usleep(usec: u32) -> i32 = "usleep"
+    fn mac_clock_gettime(clk_id: i32, mut ts: PosixTimespec) -> i32 = "clock_gettime"
+}
+
+priv fn mac_now_sec() -> f64 needs { MacNative } {
+    let ts = PosixTimespec { tv_sec: 0, tv_nsec: 0 }
+    let _rc = MacNative.mac_clock_gettime(6, mut ts) // CLOCK_MONOTONIC on Darwin
+    ts.tv_sec.to_f64() + ts.tv_nsec.to_f64() / 1000000000.0
+}
+
+pub fn run_macos_main(
+    demo_mode: bool,
+    style_mode: u32,
+    intensity: f32,
+    list_windows: bool,
+    probe_audio: bool,
+    max_frames: u64,
+) -> u8 needs { MacNative, std.sys.Stdio } {
+    let ax_ok = MacNative.ax_is_process_trusted() != 0
+    let sc_ok = MacNative.cg_preflight_screen_capture() != 0
+
+    println_out("BloodVein macOS (experimental — CoreGraphics / AX permission check)")
+    println_out("  Accessibility permission (AXUIElement):     ${if ax_ok { "GRANTED" } else { "MISSING (System Settings -> Privacy & Security -> Accessibility)" }}")
+    println_out("  Screen Recording permission (SCKit/vision): ${if sc_ok { "GRANTED" } else { "MISSING (System Settings -> Privacy & Security -> Screen Recording)" }}")
+
+    if list_windows || probe_audio {
+        if probe_audio {
+            println_out("  Note: Live macOS system-audio loopback (ScreenCaptureKit) is tracked as experimental.")
+            println_out("  Run with --demo to exercise the pure-Blood 1024-pt FFT and vascular renderer locally.")
+        }
+        return 0
+    }
+
+    if !demo_mode {
+        println_out("  Note: Native AppKit floating NSWindow overlay + ScreenCaptureKit audio loopback are still experimental on macOS.")
+        println_out("  Pass --demo --frames 120 to verify the pure-Blood DSP + vascular renderer build on this Mac.")
+        return 0
+    }
+
+    let w: i32 = 1280
+    let h: i32 = 42
+    let field = build_title_vein_field(7749, w, h)
+    let fb = Vec.filled<u32>((w * h).to_u64(), 0u32)
+    let btns = CaptionButtons {
+        min_x0: 14, min_y0: 8, min_x1: 36, min_y1: 30,
+        max_x0: 44, max_y0: 8, max_x1: 66, max_y1: 30,
+        close_x0: 74, close_y0: 8, close_x1: 96, close_y1: 30,
+        has_min: true, has_max: true, has_close: true,
+    }
+    let bt = BeatTracker.new(48000)
+    let t0 = mac_now_sec()
+    let prev = t0
+    let limit = if max_frames > 0 { max_frames } else { 120u64 }
+    for f in 0..limit {
+        let now = mac_now_sec()
+        let dt = clamp_f32((now - prev).to_f32(), 0.001, 0.06)
+        prev = now
+        bt.step(dt, now - t0, true)
+        render_titlebar_frame(field, mut fb.items.slice_mut(0, (w * h).to_u64()), bt.state, btns, style_mode, intensity, true, (now - t0).to_f32())
+        if f % 30 == 0 {
+            println_out("  frame=$f bass=${(bt.state.bass * 100.0).to_i32()}% low_mid=${(bt.state.low_mid * 100.0).to_i32()}% mid=${(bt.state.mid * 100.0).to_i32()}% treble=${(bt.state.treble * 100.0).to_i32()}%")
+        }
+        let _sl = MacNative.mac_usleep(16000)
+    }
+    println_out("BloodVein macOS DSP/render check complete ($limit frames).")
+    0
+}

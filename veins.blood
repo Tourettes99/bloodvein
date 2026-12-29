@@ -1,0 +1,681 @@
+namespace bloodvein
+
+// ---------------------------------------------------------------------------
+// 100% Pure Blood Title-Bar Vascular Network & Beat-Reactive Caption Renderer
+// v0.3:
+// - Top-rim height (rim_h) is decoupled from overlay height (h) so even tall
+//   custom-chrome buttons (98-100px at 192 DPI) leave tabs, URLs, titles, and
+//   'Open IDE' 100% untouched and crystal clear!
+// - Exact per-button (x0, y0, x1, y1) support from pure Blood IUIAutomation.
+// - Hollow perimeter-lit caption button glows leave real '— □ ×' razor sharp!
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn bv_hash_u32(x: u32) -> u32 {
+    let v = x
+    v = v ^ (v >> 16)
+    v = v * 0x7feb352d
+    v = v ^ (v >> 15)
+    v = v * 0x846ca68b
+    v = v ^ (v >> 16)
+    v
+}
+
+@overflow(wrap)
+priv fn bv_hash2(ix: i32, iy: i32, seed: u32) -> f32 {
+    let h = bv_hash_u32((ix.to_u32() * 374761393) ^ (iy.to_u32() * 668265263) ^ (seed * 1442695041))
+    (h & 0x00ffffff).to_f32() / 16777215.0
+}
+
+priv fn bv_noise2(x: f32, y: f32, seed: u32) -> f32 {
+    let ix = x.floor().to_i32()
+    let iy = y.floor().to_i32()
+    let fx0 = x - ix.to_f32()
+    let fy0 = y - iy.to_f32()
+    let fx = fx0 * fx0 * (3.0 - 2.0 * fx0)
+    let fy = fy0 * fy0 * (3.0 - 2.0 * fy0)
+    let a = bv_hash2(ix, iy, seed)
+    let b = bv_hash2(ix + 1, iy, seed)
+    let c = bv_hash2(ix, iy + 1, seed)
+    let d = bv_hash2(ix + 1, iy + 1, seed)
+    let ab = a + (b - a) * fx
+    let cd = c + (d - c) * fx
+    ab + (cd - ab) * fy
+}
+
+@derive(Copy)
+pub struct CaptionButtons {
+    min_x0: i32
+    min_y0: i32
+    min_x1: i32
+    min_y1: i32
+    max_x0: i32
+    max_y0: i32
+    max_x1: i32
+    max_y1: i32
+    close_x0: i32
+    close_y0: i32
+    close_x1: i32
+    close_y1: i32
+    has_min: bool
+    has_max: bool
+    has_close: bool
+}
+
+@derive(Copy)
+pub struct VeinSeg {
+    x0: f32
+    y0: f32
+    x1: f32
+    y1: f32
+    r0: f32
+    r1: f32
+    p0: f32
+    p1: f32
+    depth: f32
+    is_artery: u8
+}
+
+@derive(Copy)
+pub struct BloodDrop {
+    x: f32
+    y: f32
+    radius: f32
+    phase: f32
+    is_right: bool
+}
+
+pub struct TitleVeinField {
+    hwnd_seed: u32
+    w: i32
+    h: i32
+    rim_h: f32
+    active_idx: Vec<u32>
+    r_norm: Vec<f32>
+    nx: Vec<f32>
+    ny: Vec<f32>
+    phase: Vec<f32>
+    depth: Vec<f32>
+    micro: Vec<f32>
+    artery: Vec<u8>
+    drops: Vec<BloodDrop>
+}
+
+priv fn add_rim_branch(
+    mut segs: Vec<VeinSeg>,
+    mut drops: Vec<BloodDrop>,
+    sx: f32,
+    sy: f32,
+    ang_init: f32,
+    len_total: f32,
+    r_start: f32,
+    phase_start: f32,
+    depth: f32,
+    is_artery: u8,
+    steps: i32,
+    seed: u32,
+    branch_level: i32,
+    max_y_allowed: f32,
+    is_right: bool,
+) {
+    let cx = sx
+    let cy = sy
+    let ang = ang_init
+    let step_len = len_total / steps.to_f32()
+    let phase = phase_start
+    for i in 0..steps {
+        let t0 = i.to_f32() / steps.to_f32()
+        let t1 = (i + 1).to_f32() / steps.to_f32()
+        let r0 = r_start * lerp_f32(1.0, 0.22, t0)
+        let r1 = r_start * lerp_f32(1.0, 0.22, t1)
+
+        let wobble = (bv_hash2(i, branch_level * 7, seed) - 0.5) * 0.34
+        let wave = ((i.to_f32() * 0.78 + (seed % 11).to_f32()).sin()) * 0.12
+        ang = ang + wobble + wave
+
+        let nx = cx + ang.cos() * step_len
+        let ny = cy + ang.sin() * step_len
+        if ny < -0.5 {
+            ny = 0.5
+            ang = ang.abs() * 0.25 + 0.04
+        } else if ny > max_y_allowed {
+            ny = max_y_allowed - 0.8
+            ang = 0.0 - ang.abs() * 0.28 - 0.04
+        }
+        let np = phase + step_len * 0.010
+
+        segs.push(VeinSeg {
+            x0: cx,
+            y0: cy,
+            x1: nx,
+            y1: ny,
+            r0: r0,
+            r1: r1,
+            p0: phase,
+            p1: np,
+            depth: depth,
+            is_artery: is_artery,
+        })
+
+        if branch_level > 0 && i >= 1 && i < steps - 1 && (i % 2 == 0) {
+            let side = if ((i + (seed % 3).to_i32()) % 2) == 0 { 1.0 } else { -1.0 }
+            let fork_ang = ang + side * (0.34 + bv_hash2(i + 5, 11, seed) * 0.28)
+            let child_r = r1 * 0.68
+            let child_len = len_total * (0.32 + bv_hash2(i + 9, 17, seed) * 0.20)
+            let child_steps = if steps > 5 { steps - 2 } else { 4 }
+            add_rim_branch(
+                mut segs,
+                mut drops,
+                nx,
+                ny,
+                fork_ang,
+                child_len,
+                child_r,
+                np,
+                clamp_f32(depth * 0.86, 0.35, 1.0),
+                is_artery,
+                child_steps,
+                seed + (i * 97 + 31).to_u32(),
+                branch_level - 1,
+                max_y_allowed * 1.12,
+                is_right,
+            )
+        }
+
+        if branch_level == 0 && i == steps - 1 && (seed % 4 == 0) {
+            drops.push(BloodDrop {
+                x: nx,
+                y: clamp_f32(ny, 2.0, max_y_allowed),
+                radius: clamp_f32(r1 * 1.7 + 1.2, 1.8, 3.6),
+                phase: np,
+                is_right: is_right,
+            })
+        }
+
+        cx = nx
+        cy = ny
+        phase = np
+    }
+}
+
+pub fn build_title_vein_field(hwnd_seed: u32, w: i32, h: i32) -> TitleVeinField {
+    let segs: Vec<VeinSeg> = []
+    let drops: Vec<BloodDrop> = []
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    // Keep top-rim vein band sleek regardless of whether overlay stretches to 100px for buttons!
+    let rim_h = clamp_f32(hf * 0.32, 10.0, 22.0)
+    let scale = clamp_f32(rim_h / 18.0, 0.65, 1.55)
+    let s = bv_hash_u32(hwnd_seed ^ 0xA51F9321)
+
+    // 1. Left corner lush arterial cluster strictly hugging top rim
+    let left_reach = clamp_f32(wf * 0.24, 90.0, 520.0)
+    add_rim_branch(mut segs, mut drops, -3.0, rim_h * 0.34, 0.04, left_reach, 3.5 * scale, 0.0, 0.98, 1, 12, s + 101, 2, rim_h, false)
+    add_rim_branch(mut segs, mut drops, -2.0, rim_h * 0.72, 0.08, clamp_f32(wf * 0.07, 36.0, 110.0), 2.5 * scale, 0.16, 0.78, 0, 7, s + 211, 1, rim_h * 1.4, false)
+
+    // 2. Right corner arterial cluster hugging top rim above caption buttons
+    let right_reach = clamp_f32(wf * 0.28, 110.0, 620.0)
+    add_rim_branch(mut segs, mut drops, wf + 3.0, rim_h * 0.34, 3.10, right_reach, 3.7 * scale, 0.04, 0.98, 1, 12, s + 307, 2, rim_h, true)
+    add_rim_branch(mut segs, mut drops, wf + 2.0, rim_h * 0.72, 3.04, clamp_f32(wf * 0.06, 30.0, 96.0), 2.4 * scale, 0.18, 0.76, 0, 6, s + 419, 1, rim_h * 1.4, true)
+
+    // 3. Delicate top-rim creeping capillaries spanning the full width (never crossing title/tabs!)
+    let span_count = clamp_i32(w / 195, 3, 18)
+    for ti in 0..span_count {
+        let u = (ti.to_f32() + 0.2 + bv_hash2(ti, 19, s) * 0.6) / span_count.to_f32()
+        let tx = u * wf
+        let dist_edge = if u < 0.5 { u } else { 1.0 - u }
+        let is_art: u8 = if (ti % 2) == 0 { 1 } else { 0 }
+        let ang_dir = if u < 0.5 { 0.06 + bv_hash2(ti, 23, s) * 0.18 } else { 2.90 + bv_hash2(ti, 29, s) * 0.18 }
+        let tlen = clamp_f32(wf * 0.11, 75.0, 220.0)
+        let tr = (1.5 + (1.0 - dist_edge) * 1.1) * scale
+        add_rim_branch(
+            mut segs,
+            mut drops,
+            tx,
+            0.0,
+            ang_dir,
+            tlen,
+            tr,
+            dist_edge * 1.4,
+            0.84,
+            is_art,
+            7,
+            s + (ti * 131 + 523).to_u32(),
+            1,
+            rim_h * 0.95,
+            u > 0.65,
+        )
+    }
+
+    drops.push(BloodDrop { x: wf - 12.0 * scale, y: rim_h * 0.55, radius: 2.3 * scale, phase: 0.2, is_right: true })
+    drops.push(BloodDrop { x: 12.0 * scale, y: rim_h * 0.55, radius: 2.1 * scale, phase: 0.4, is_right: false })
+
+    let total = (w * h).to_u64()
+    let r_buf = Vec.filled<f32>(total, 9.0f32)
+    let nx_buf = Vec.filled<f32>(total, 0.0f32)
+    let ny_buf = Vec.filled<f32>(total, 0.0f32)
+    let ph_buf = Vec.filled<f32>(total, 0.0f32)
+    let dp_buf = Vec.filled<f32>(total, 0.0f32)
+    let ar_buf = Vec.filled<u8>(total, 0u8)
+
+    for si in 0..segs.len() {
+        let seg = segs[si]
+        let max_r = (if seg.r0 > seg.r1 { seg.r0 } else { seg.r1 }) * 2.25 + 2.0
+        let min_x = if seg.x0 < seg.x1 { seg.x0 } else { seg.x1 }
+        let max_x = if seg.x0 > seg.x1 { seg.x0 } else { seg.x1 }
+        let min_y = if seg.y0 < seg.y1 { seg.y0 } else { seg.y1 }
+        let max_y = if seg.y0 > seg.y1 { seg.y0 } else { seg.y1 }
+        let x0 = clamp_i32((min_x - max_r).floor().to_i32(), 0, w - 1)
+        let y0 = clamp_i32((min_y - max_r).floor().to_i32(), 0, h - 1)
+        let x1 = clamp_i32((max_x + max_r).ceil().to_i32(), 0, w - 1)
+        let y1 = clamp_i32((max_y + max_r).ceil().to_i32(), 0, h - 1)
+
+        let vx = seg.x1 - seg.x0
+        let vy = seg.y1 - seg.y0
+        let vlen2 = vx * vx + vy * vy
+        let inv_l2 = if vlen2 > 0.0001 { 1.0 / vlen2 } else { 0.0 }
+
+        let y = y0
+        while y <= y1 {
+            let fy = y.to_f32() + 0.5
+            let row = (y * w).to_u64()
+            let x = x0
+            while x <= x1 {
+                let fx = x.to_f32() + 0.5
+                let t = clamp_f32(((fx - seg.x0) * vx + (fy - seg.y0) * vy) * inv_l2, 0.0, 1.0)
+                let px = seg.x0 + vx * t
+                let py = seg.y0 + vy * t
+                let dx = fx - px
+                let dy = fy - py
+                let dist = (dx * dx + dy * dy).sqrt()
+                let rad = lerp_f32(seg.r0, seg.r1, t)
+                if rad > 0.25 {
+                    let rn = dist / rad
+                    let idx = row + x.to_u64()
+                    if rn < r_buf[idx] && rn <= 2.35 {
+                        r_buf[idx] = rn
+                        let inv_d = if dist > 0.001 { 1.0 / dist } else { 0.0 }
+                        nx_buf[idx] = dx * inv_d
+                        ny_buf[idx] = dy * inv_d
+                        ph_buf[idx] = lerp_f32(seg.p0, seg.p1, t)
+                        dp_buf[idx] = seg.depth
+                        ar_buf[idx] = seg.is_artery
+                    }
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    let active_idx: Vec<u32> = []
+    let r_norm: Vec<f32> = []
+    let nx_out: Vec<f32> = []
+    let ny_out: Vec<f32> = []
+    let ph_out: Vec<f32> = []
+    let dp_out: Vec<f32> = []
+    let mc_out: Vec<f32> = []
+    let ar_out: Vec<u8> = []
+
+    for i in 0..total {
+        let rn = r_buf[i]
+        if rn <= 2.25 {
+            let py = (i / w.to_u64()).to_f32()
+            let px = (i % w.to_u64()).to_f32()
+            let m = bv_noise2(px * 0.24, py * 0.24, s + 991)
+            active_idx.push(i.to_u32())
+            r_norm.push(rn)
+            nx_out.push(nx_buf[i])
+            ny_out.push(ny_buf[i])
+            ph_out.push(ph_buf[i])
+            dp_out.push(dp_buf[i])
+            mc_out.push(m)
+            ar_out.push(ar_buf[i])
+        }
+    }
+
+    TitleVeinField {
+        hwnd_seed: hwnd_seed,
+        w: w,
+        h: h,
+        rim_h: rim_h,
+        active_idx: active_idx,
+        r_norm: r_norm,
+        nx: nx_out,
+        ny: ny_out,
+        phase: ph_out,
+        depth: dp_out,
+        micro: mc_out,
+        artery: ar_out,
+        drops: drops,
+    }
+}
+
+priv fn sd_rounded_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - hw + r
+    let qy = (py - cy).abs() - hh + r
+    let ox = if qx > 0.0 { qx } else { 0.0 }
+    let oy = if qy > 0.0 { qy } else { 0.0 }
+    let out_d = (ox * ox + oy * oy).sqrt()
+    let in_d = if qx > qy { qx } else { qy }
+    out_d + (if in_d < 0.0 { in_d } else { 0.0 }) - r
+}
+
+priv fn render_caption_button(
+    mut fb: [u32],
+    w: i32,
+    h: i32,
+    bx0: i32,
+    bx1: i32,
+    by0: i32,
+    by1: i32,
+    kind: i32, // 0=Minimize (snare/low-mid), 1=Maximize (mid/vocals), 2=Close (hi-hat/treble)
+    energy: f32,
+    hit: f32,
+    drop_ripple: f32,
+    style_gain: f32,
+    focused: bool,
+    time_sec: f32,
+) {
+    if bx1 <= bx0 + 8 || by1 <= by0 + 8 { return }
+    let pad = 6
+    let rx0 = clamp_i32(bx0 - pad, 0, w - 1)
+    let rx1 = clamp_i32(bx1 + pad, 0, w - 1)
+    let ry0 = clamp_i32(by0 - pad, 0, h - 1)
+    let ry1 = clamp_i32(by1 + pad, 0, h - 1)
+
+    let bw = (bx1 - bx0).to_f32()
+    let bh = (by1 - by0).to_f32()
+    let cx = bx0.to_f32() + bw * 0.5
+    let cy = by0.to_f32() + bh * 0.5
+    // Tight clean perimeter hugging exact UIA button rect!
+    let hw = bw * 0.44
+    let hh = bh * 0.42
+    let focus_k: f32 = if focused { 1.0 } else { 0.50 }
+    let pulse = clamp_f32((energy * 0.75 + hit * 0.96 + drop_ripple * 0.55) * style_gain * focus_k, 0.0, 1.35)
+    if pulse <= 0.02 { return }
+
+    let rim_r: f32 = match kind {
+        0 => 0.88,
+        1 => 0.95,
+        _ => 1.00,
+    }
+    let rim_g: f32 = match kind {
+        0 => 0.06,
+        1 => 0.09,
+        _ => 0.07,
+    }
+    let rim_b: f32 = match kind {
+        0 => 0.12,
+        1 => 0.11,
+        _ => 0.10,
+    }
+
+    let corner_r = clamp_f32(bw.min(bh) * 0.14, 4.0, 9.0)
+    let y = ry0
+    while y <= ry1 {
+        let fy = y.to_f32() + 0.5
+        let row = (y * w).to_u64()
+        let x = rx0
+        while x <= rx1 {
+            let fx = x.to_f32() + 0.5
+            let sd = sd_rounded_box(fx, fy, cx, cy, hw, hh, corner_r)
+            let a_acc: f32 = 0.0
+            let r_acc: f32 = 0.0
+            let g_acc: f32 = 0.0
+            let b_acc: f32 = 0.0
+
+            // 1. Soft outer crimson halo
+            if sd > -0.5 && sd < 6.5 {
+                let halo = (0.0 - (if sd > 0.0 { sd } else { 0.0 }) * 0.58).exp()
+                let ha = halo * pulse * (if kind == 2 { 0.30 } else { 0.22 })
+                a_acc += ha
+                r_acc += rim_r * ha
+                g_acc += rim_g * ha
+                b_acc += rim_b * ha
+            }
+
+            // 2. Crisp glowing arterial perimeter frame
+            let rim_w = 1.9 + clamp_f32(hit * 0.9, 0.0, 1.0)
+            let rim = (0.0 - (sd / rim_w) * (sd / rim_w)).exp()
+            if rim > 0.06 {
+                let ra = rim * clamp_f32(pulse * 0.82, 0.0, 0.90)
+                a_acc += ra
+                r_acc += clamp_f32(rim_r + hit * 0.15, 0.0, 1.0) * ra
+                g_acc += (rim_g + hit * 0.18) * ra
+                b_acc += (rim_b + hit * 0.16) * ra
+            }
+
+            // 3. Hollow ultra-light translucent backlight (keeps real '— □ ×' razor sharp!)
+            if sd < -0.5 {
+                let vn = clamp_f32((fy - (cy - hh)) / (hh * 2.0), 0.0, 1.0)
+                let dist_center = (((fx - cx) / (hw + 0.1)) * ((fx - cx) / (hw + 0.1))
+                    + ((fy - cy) / (hh + 0.1)) * ((fy - cy) / (hh + 0.1))).sqrt()
+                let hollow = clamp_f32(0.24 + dist_center * 0.76, 0.24, 1.0)
+
+                if kind == 0 {
+                    let pool = smoothstep_f32(0.55 - clamp_f32(pulse * 0.22, 0.0, 0.22), 1.0, vn)
+                    let fa = (0.04 + 0.32 * pool) * hollow * clamp_f32(pulse, 0.0, 1.05)
+                    a_acc += fa
+                    r_acc += lerp_f32(0.55, 0.98, pool) * fa
+                    g_acc += 0.04 * fa
+                    b_acc += 0.09 * fa
+                } else if kind == 1 {
+                    let inner_ring = (0.0 - ((sd + 5.2) / 2.4) * ((sd + 5.2) / 2.4)).exp()
+                    let fa = (0.05 + inner_ring * 0.28) * hollow * clamp_f32(pulse, 0.0, 1.05)
+                    a_acc += fa
+                    r_acc += 0.92 * fa
+                    g_acc += 0.07 * fa
+                    b_acc += 0.10 * fa
+                } else {
+                    let shimmer = 0.92 + 0.08 * (time_sec * 16.0).sin()
+                    let fa = (0.08 + 0.28 * hollow) * clamp_f32(pulse * shimmer, 0.0, 1.15)
+                    a_acc += fa
+                    r_acc += 1.0 * fa
+                    g_acc += (0.05 + hit * 0.08) * fa
+                    b_acc += (0.08 + hit * 0.08) * fa
+                }
+            }
+
+            if a_acc > 0.008 {
+                let final_a = clamp_f32(a_acc, 0.0, 0.90)
+                let inv_a = 1.0 / a_acc
+                let sr = clamp_f32(r_acc * inv_a, 0.0, 1.0)
+                let sg = clamp_f32(g_acc * inv_a, 0.0, 1.0)
+                let sb = clamp_f32(b_acc * inv_a, 0.0, 1.0)
+                let idx = row + x.to_u64()
+                fb[idx] = blend_over_premul(fb[idx], sr, sg, sb, final_a)
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+pub fn render_titlebar_frame(
+    field: TitleVeinField,
+    mut fb: [u32],
+    audio: AudioState,
+    buttons: CaptionButtons,
+    style_mode: u32,
+    intensity: f32,
+    focused: bool,
+    time_sec: f32,
+) {
+    let w = field.w
+    let h = field.h
+    let total = (w * h).to_u64()
+    for i in 0..total {
+        fb[i] = 0
+    }
+
+    let style_gain: f32 = match style_mode {
+        1 => 1.30,
+        2 => 0.65,
+        _ => 1.00,
+    }
+    let focus_k: f32 = if focused { 1.0 } else { 0.45 }
+    let gain = clamp_f32(intensity * style_gain * focus_k, 0.14, 1.75)
+
+    let music_mix: f32 = if audio.signal_present { 1.0 } else { 0.0 }
+    let bass_live = clamp_f32(audio.bass * 0.92 + audio.bass_hit * 0.62, 0.0, 1.5)
+    let bass_idle = clamp_f32(0.14 + audio.heartbeat * 0.40, 0.0, 0.80)
+    let bass = lerp_f32(bass_idle, bass_live, music_mix) * gain
+
+    let drop_w = audio.drop_wave * gain
+    let min_e = lerp_f32(audio.heartbeat * 0.22, audio.low_mid, music_mix)
+    let min_h = lerp_f32(0.0, audio.min_hit, music_mix)
+    let max_e = lerp_f32(audio.heartbeat * 0.26, audio.mid, music_mix)
+    let max_h = lerp_f32(0.0, audio.max_hit, music_mix)
+    let close_e = lerp_f32(audio.heartbeat * 0.34, audio.treble, music_mix)
+    let close_h = lerp_f32(0.0, audio.close_hit, music_mix)
+
+    // 1. Sleek pulsing arterial top rim (3px, NO line cutting across tabs/titles below!)
+    let edge_a = clamp_f32(0.18 + bass * 0.46 + drop_w * 0.24, 0.0, 0.88)
+    let edge_r = clamp_f32(0.72 + bass * 0.28, 0.0, 1.0)
+    let edge_g = clamp_f32(0.03 + drop_w * 0.10, 0.0, 0.32)
+    let edge_b = clamp_f32(0.06 + bass * 0.05, 0.0, 0.26)
+    let px_top = pack_premul_bgra(edge_r, edge_g, edge_b, edge_a)
+    let px_top2 = pack_premul_bgra(edge_r * 0.82, edge_g * 0.6, edge_b * 0.6, edge_a * 0.58)
+    let px_top3 = pack_premul_bgra(edge_r * 0.68, edge_g * 0.4, edge_b * 0.4, edge_a * 0.26)
+    for x in 0..w.to_u64() {
+        fb[x] = px_top
+        if h > 3 { fb[w.to_u64() + x] = px_top2 }
+        if h > 5 { fb[w.to_u64() * 2 + x] = px_top3 }
+    }
+
+    // 2. Shade sparse pre-baked top-rim & corner veins with smooth downward fade
+    //    so everything below the top rim stays 100% razor-sharp & readable!
+    let lx: f32 = -0.34
+    let ly: f32 = -0.62
+    let lz: f32 = 0.71
+    let wp = audio.wave_phase * 2.4
+    let rim_fade_end = field.rim_h * 1.45
+    let n_active = field.active_idx.len()
+
+    for k in 0..n_active {
+        let idx = field.active_idx[k].to_u64()
+        let py = (idx / w.to_u64()).to_f32()
+        // Smooth readability fade below the top rim strip!
+        let fade_y = smoothstep_f32(rim_fade_end, field.rim_h * 0.35, py)
+        if fade_y <= 0.03 { continue }
+
+        let rn = field.r_norm[k]
+        let ph = field.phase[k]
+        let dp = field.depth[k]
+        let mc = field.micro[k]
+        let is_art = field.artery[k]
+
+        let wave_sin = (ph * 3.1 - wp).sin()
+        let travel = clamp_f32(wave_sin * 0.5 + 0.5, 0.0, 1.0)
+        let surge = travel * travel * travel * clamp_f32(bass * 1.15 + drop_w * 0.75, 0.0, 1.65)
+
+        let expand = 1.0 + clamp_f32(bass * 0.34 + surge * 0.22, 0.0, 0.70) * dp
+        let r_dyn = rn / expand
+
+        if r_dyn <= 1.0 {
+            let nz = (clamp_f32(1.0 - r_dyn * r_dyn, 0.0, 1.0)).sqrt()
+            let nx = field.nx[k] * r_dyn
+            let ny = field.ny[k] * r_dyn
+            let ndl = clamp_f32(nx * lx + ny * ly + nz * lz, 0.0, 1.0)
+            let half_v = clamp_f32(nz * 0.85 + ny * (-0.36) + nx * (-0.22), 0.0, 1.0)
+            let spec_p = half_v * half_v
+            let spec = spec_p * spec_p * spec_p * spec_p * (0.28 + bass * 0.55 + surge * 0.40)
+
+            let tex = 0.84 + mc * 0.28
+            let oxy = if is_art == 1 { 1.0 } else { 0.62 }
+            let br_base = (0.36 + 0.56 * ndl * oxy) * tex
+            let glow = surge * (0.38 + 0.35 * nz) * oxy
+            let r = br_base + glow * 0.68 + spec * 0.92
+            let g = (0.015 + 0.032 * ndl) * tex + glow * 0.08 + spec * 0.68
+            let b = (0.032 + 0.052 * (1.0 - oxy * 0.6)) * tex + glow * 0.06 + spec * 0.72
+
+            let edge_aa = smoothstep_f32(1.0, 0.70, r_dyn)
+            let rim_dark = lerp_f32(0.50, 1.0, nz)
+            let a = clamp_f32(edge_aa * (0.64 + dp * 0.28 + bass * 0.14) * clamp_f32(gain, 0.35, 1.25) * fade_y, 0.0, 0.95)
+            fb[idx] = blend_over_premul(fb[idx], r * rim_dark, g * rim_dark, b * rim_dark, a)
+        } else {
+            let s_d = r_dyn - 1.0
+            let glow_falloff = (0.0 - s_d * 2.85).exp()
+            let sa = glow_falloff * clamp_f32((0.10 + bass * 0.26 + surge * 0.22) * dp, 0.0, 0.54) * fade_y
+            if sa > 0.01 {
+                let sr = clamp_f32(0.76 + surge * 0.24, 0.0, 1.0)
+                let sg = clamp_f32(0.02 + surge * 0.05, 0.0, 0.2)
+                let sb = clamp_f32(0.05 + surge * 0.04, 0.0, 0.2)
+                fb[idx] = blend_over_premul(fb[idx], sr, sg, sb, sa)
+            }
+        }
+    }
+
+    // 3. Subtle bass-reactive glistening droplets along top-rim corners
+    let drop_n = field.drops.len()
+    for di in 0..drop_n {
+        let d = field.drops[di]
+        let beat_src = if d.is_right { bass * 0.75 + close_e * 0.45 } else { bass }
+        let rad = d.radius * (0.78 + clamp_f32(beat_src * 0.46, 0.0, 0.60))
+        let x0 = clamp_i32((d.x - rad - 1.5).floor().to_i32(), 0, w - 1)
+        let x1 = clamp_i32((d.x + rad + 1.5).ceil().to_i32(), 0, w - 1)
+        let y0 = clamp_i32((d.y - rad * 1.1).floor().to_i32(), 0, h - 1)
+        let y1 = clamp_i32((d.y + rad * 0.95).ceil().to_i32(), 0, h - 1)
+        let y = y0
+        while y <= y1 {
+            let fy = y.to_f32() + 0.5
+            let row = (y * w).to_u64()
+            let x = x0
+            while x <= x1 {
+                let fx = x.to_f32() + 0.5
+                let dx = (fx - d.x) / rad
+                let dy = (fy - d.y) / (rad * 0.92)
+                let dist = (dx * dx + dy * dy).sqrt()
+                if dist <= 1.25 {
+                    let idx = row + x.to_u64()
+                    if dist < 1.0 {
+                        let nz = (clamp_f32(1.0 - dist * dist, 0.0, 1.0)).sqrt()
+                        let sp = clamp_f32((dx + 0.35) * (dx + 0.35) + (dy + 0.38) * (dy + 0.38), 0.0, 2.0)
+                        let glint = (0.0 - sp * 11.0).exp() * (0.65 + beat_src * 0.35)
+                        let r = clamp_f32(0.50 + 0.46 * nz + glint, 0.0, 1.0)
+                        let g = clamp_f32(0.02 + glint * 0.78, 0.0, 1.0)
+                        let b = clamp_f32(0.05 + glint * 0.80, 0.0, 1.0)
+                        let a = smoothstep_f32(1.0, 0.75, dist) * clamp_f32(0.75 + beat_src * 0.2, 0.0, 0.94)
+                        fb[idx] = blend_over_premul(fb[idx], r, g, b, a)
+                    } else {
+                        let ha = (1.0 - (dist - 1.0) / 0.25) * 0.16 * clamp_f32(beat_src, 0.2, 1.2)
+                        fb[idx] = blend_over_premul(fb[idx], 0.85, 0.03, 0.06, ha)
+                    }
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    // 4. Pixel-exact hollow perimeter-lit beat-reactive Caption Buttons!
+    let r_close = clamp_f32(drop_w * 0.90, 0.0, 1.0)
+    let r_max = clamp_f32(drop_w * 0.65, 0.0, 1.0)
+    let r_min = clamp_f32(drop_w * 0.45, 0.0, 1.0)
+
+    if buttons.has_min {
+        render_caption_button(
+            mut fb, w, h,
+            buttons.min_x0, buttons.min_x1, buttons.min_y0, buttons.min_y1,
+            0, min_e, min_h, r_min,
+            intensity * style_gain, focused, time_sec,
+        )
+    }
+    if buttons.has_max {
+        render_caption_button(
+            mut fb, w, h,
+            buttons.max_x0, buttons.max_x1, buttons.max_y0, buttons.max_y1,
+            1, max_e, max_h, r_max,
+            intensity * style_gain, focused, time_sec,
+        )
+    }
+    if buttons.has_close {
+        render_caption_button(
+            mut fb, w, h,
+            buttons.close_x0, buttons.close_x1, buttons.close_y0, buttons.close_y1,
+            2, close_e, close_h, r_close,
+            intensity * style_gain, focused, time_sec,
+        )
+    }
+}

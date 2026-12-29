@@ -1,0 +1,25 @@
+# Built binaries
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+*.obj
+*.o
+*.lib
+/bloodvein
+
+# Blood compiler artifacts & local caches
+build/
+test_arena/
+.blood/
+*.k2
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Keep demo media committed!
+!media/bloodvein-demo.gif

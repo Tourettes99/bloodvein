@@ -1,0 +1,573 @@
+namespace bloodvein
+
+// ---------------------------------------------------------------------------
+// 100% Pure Blood WASAPI Loopback Audio Capture (via oleaut32 DispCallFunc)
+// Uses shared pure-Blood FFT & AudioState from dsp.blood.
+// ---------------------------------------------------------------------------
+
+// Heap scratch layout for COM calls
+const OFF_CLSID_ENUM: u64 = 0
+const OFF_IID_ENUM: u64 = 16
+const OFF_IID_CLIENT: u64 = 32
+const OFF_IID_CAPTURE: u64 = 48
+const OFF_P_ENUM: u64 = 64
+const OFF_P_DEVICE: u64 = 72
+const OFF_P_CLIENT: u64 = 80
+const OFF_P_CAPTURE: u64 = 88
+const OFF_P_MIXFMT: u64 = 96
+const OFF_P_BUF: u64 = 104
+const OFF_NUM_FRAMES: u64 = 112
+const OFF_FLAGS: u64 = 116
+const OFF_NEXT_PKT: u64 = 120
+const OFF_BUF_FRAMES: u64 = 124
+const OFF_DEV_POS: u64 = 128
+const OFF_QPC_POS: u64 = 136
+const OFF_VAR_RES: u64 = 160
+const OFF_PRGVT: u64 = 256
+const OFF_PRGPVARG: u64 = 288
+const OFF_VARS: u64 = 384
+
+// ---------------------------------------------------------------------------
+// COM / WASAPI Helper Utilities
+// ---------------------------------------------------------------------------
+
+priv fn write_guid(
+    addr: u64,
+    d1: u32,
+    d2: u16,
+    d3: u16,
+    b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8, b6: u8, b7: u8,
+) needs { std.Unsafe } {
+    write_mem_u32(addr, 0, d1)
+    write_mem_u16(addr, 4, d2)
+    write_mem_u16(addr, 6, d3)
+    write_mem_u8(addr, 8, b0)
+    write_mem_u8(addr, 9, b1)
+    write_mem_u8(addr, 10, b2)
+    write_mem_u8(addr, 11, b3)
+    write_mem_u8(addr, 12, b4)
+    write_mem_u8(addr, 13, b5)
+    write_mem_u8(addr, 14, b6)
+    write_mem_u8(addr, 15, b7)
+}
+
+priv fn com_set_arg(mem: u64, idx: u64, vt: u16, val: u64) needs { std.Unsafe } {
+    write_mem_u16(mem, OFF_PRGVT + idx * 2, vt)
+    let vaddr = mem + OFF_VARS + idx * 24
+    write_mem_u16(vaddr, 0, vt)
+    write_mem_u16(vaddr, 2, 0)
+    write_mem_u16(vaddr, 4, 0)
+    write_mem_u16(vaddr, 6, 0)
+    write_mem_u64(vaddr, 8, val)
+    write_mem_u64(vaddr, 16, 0)
+    write_mem_u64(mem, OFF_PRGPVARG + idx * 8, vaddr)
+}
+
+priv fn com_invoke(mem: u64, obj: u64, vtbl_idx: u64, argc: u32) -> i32 needs { Win32, std.Unsafe } {
+    write_mem_u16(mem, OFF_VAR_RES, 0)
+    write_mem_u64(mem, OFF_VAR_RES + 8, 0)
+    let hr = Win32.disp_call_func(
+        obj,
+        vtbl_idx * 8,
+        CC_STDCALL,
+        VT_I4,
+        argc,
+        mem + OFF_PRGVT,
+        mem + OFF_PRGPVARG,
+        mem + OFF_VAR_RES,
+    )
+    if hr < 0 { return hr }
+    read_mem_i32(mem, OFF_VAR_RES + 8)
+}
+
+priv fn com_release(mem: u64, obj: u64) needs { Win32, std.Unsafe } {
+    if obj != 0 {
+        let _hr = com_invoke(mem, obj, 2, 0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WasapiEngine — Live System Audio Loopback + Beat State
+// ---------------------------------------------------------------------------
+
+pub struct WasapiEngine {
+    mem: u64
+    com_init: bool
+    started: bool
+    p_enum: u64
+    p_dev: u64
+    p_client: u64
+    p_capture: u64
+    p_mixfmt: u64
+    sample_rate: u32
+    channels: u16
+    bits_per_sample: u16
+    block_align: u16
+    is_float: bool
+    retry_timer: f32
+    ring: Vec<f32>
+    ring_head: u64
+    fft: FftEngine
+    peak_bass: f32
+    peak_low_mid: f32
+    peak_mid: f32
+    peak_treble: f32
+    prev_bass: f32
+    prev_low_mid: f32
+    prev_mid: f32
+    prev_treble: f32
+    silence_sec: f32
+    state: AudioState
+    last_hr: i32
+    last_packets: u32
+    last_frames: u32
+}
+
+pub fn WasapiEngine.new() -> WasapiEngine needs { Win32, std.Unsafe } {
+    let mem = heap_alloc_zero(1024)
+    if mem != 0 {
+        write_guid(mem + OFF_CLSID_ENUM, 0xBCDE0395, 0xE52F, 0x467C, 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E)
+        write_guid(mem + OFF_IID_ENUM, 0xA95664D2, 0x9614, 0x4F35, 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6)
+        write_guid(mem + OFF_IID_CLIENT, 0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2)
+        write_guid(mem + OFF_IID_CAPTURE, 0xC8ADBD64, 0xE71E, 0x48A0, 0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17)
+    }
+    let hr = Win32.co_initialize_ex(0, COINIT_MULTITHREADED)
+    let com_ok = hr >= 0 || hr == -2147417850
+    WasapiEngine {
+        mem: mem,
+        com_init: com_ok,
+        started: false,
+        p_enum: 0,
+        p_dev: 0,
+        p_client: 0,
+        p_capture: 0,
+        p_mixfmt: 0,
+        sample_rate: 48000,
+        channels: 2,
+        bits_per_sample: 32,
+        block_align: 8,
+        is_float: true,
+        retry_timer: 0.0,
+        ring: Vec.filled<f32>(FFT_N, 0.0f32),
+        ring_head: 0,
+        fft: build_fft(),
+        // Responsive starting AGC peaks so even quiet Spotify/YouTube playback hits hard right away!
+        peak_bass: 0.015,
+        peak_low_mid: 0.012,
+        peak_mid: 0.008,
+        peak_treble: 0.005,
+        prev_bass: 0.0,
+        prev_low_mid: 0.0,
+        prev_mid: 0.0,
+        prev_treble: 0.0,
+        silence_sec: 10.0,
+        state: AudioState.zero(),
+        last_hr: 0,
+        last_packets: 0,
+        last_frames: 0,
+    }
+}
+
+pub fn WasapiEngine.stop_stream(mut eng: WasapiEngine) needs { Win32, std.Unsafe } {
+    if eng.p_client != 0 && eng.started {
+        let _hr = com_invoke(eng.mem, eng.p_client, 11, 0)
+    }
+    eng.started = false
+    if eng.p_mixfmt != 0 {
+        Win32.co_task_mem_free(eng.p_mixfmt)
+        eng.p_mixfmt = 0
+    }
+    com_release(eng.mem, eng.p_capture)
+    eng.p_capture = 0
+    com_release(eng.mem, eng.p_client)
+    eng.p_client = 0
+    com_release(eng.mem, eng.p_dev)
+    eng.p_dev = 0
+    com_release(eng.mem, eng.p_enum)
+    eng.p_enum = 0
+    eng.state.live_audio = false
+}
+
+pub fn WasapiEngine.destroy(mut eng: WasapiEngine) needs { Win32, std.Unsafe } {
+    if eng.mem != 0 {
+        eng.stop_stream()
+        heap_free_ptr(eng.mem)
+        eng.mem = 0
+    }
+    if eng.com_init {
+        Win32.co_uninitialize()
+        eng.com_init = false
+    }
+}
+
+pub fn WasapiEngine.connect(mut eng: WasapiEngine) -> bool needs { Win32, std.Unsafe } {
+    if eng.mem == 0 || !eng.com_init { return false }
+    eng.stop_stream()
+
+    let mem = eng.mem
+    write_mem_u64(mem, OFF_P_ENUM, 0)
+    let hr = Win32.co_create_instance(
+        mem + OFF_CLSID_ENUM,
+        0,
+        CLSCTX_ALL,
+        mem + OFF_IID_ENUM,
+        mem + OFF_P_ENUM,
+    )
+    eng.last_hr = hr
+    if hr < 0 { return false }
+    eng.p_enum = read_mem_u64(mem, OFF_P_ENUM)
+    if eng.p_enum == 0 { return false }
+
+    write_mem_u64(mem, OFF_P_DEVICE, 0)
+    com_set_arg(mem, 0, VT_UI4, E_RENDER.to_u64())
+    com_set_arg(mem, 1, VT_UI4, E_CONSOLE.to_u64())
+    com_set_arg(mem, 2, VT_UI8, mem + OFF_P_DEVICE)
+    let hr2 = com_invoke(mem, eng.p_enum, 4, 3)
+    eng.last_hr = hr2
+    if hr2 < 0 {
+        eng.stop_stream()
+        return false
+    }
+    eng.p_dev = read_mem_u64(mem, OFF_P_DEVICE)
+    if eng.p_dev == 0 {
+        eng.stop_stream()
+        return false
+    }
+
+    write_mem_u64(mem, OFF_P_CLIENT, 0)
+    com_set_arg(mem, 0, VT_UI8, mem + OFF_IID_CLIENT)
+    com_set_arg(mem, 1, VT_UI4, CLSCTX_ALL.to_u64())
+    com_set_arg(mem, 2, VT_UI8, 0)
+    com_set_arg(mem, 3, VT_UI8, mem + OFF_P_CLIENT)
+    let hr3 = com_invoke(mem, eng.p_dev, 3, 4)
+    eng.last_hr = hr3
+    if hr3 < 0 {
+        eng.stop_stream()
+        return false
+    }
+    eng.p_client = read_mem_u64(mem, OFF_P_CLIENT)
+    if eng.p_client == 0 {
+        eng.stop_stream()
+        return false
+    }
+
+    write_mem_u64(mem, OFF_P_MIXFMT, 0)
+    com_set_arg(mem, 0, VT_UI8, mem + OFF_P_MIXFMT)
+    let hr4 = com_invoke(mem, eng.p_client, 8, 1)
+    eng.last_hr = hr4
+    if hr4 < 0 {
+        eng.stop_stream()
+        return false
+    }
+    eng.p_mixfmt = read_mem_u64(mem, OFF_P_MIXFMT)
+    if eng.p_mixfmt == 0 {
+        eng.stop_stream()
+        return false
+    }
+
+    let tag = read_mem_u16(eng.p_mixfmt, 0)
+    let ch = read_mem_u16(eng.p_mixfmt, 2)
+    let sr = read_mem_u32(eng.p_mixfmt, 4)
+    let ba = read_mem_u16(eng.p_mixfmt, 12)
+    let bps = read_mem_u16(eng.p_mixfmt, 14)
+    let cb = read_mem_u16(eng.p_mixfmt, 16)
+    let is_flt = tag == 3
+    if tag == 0xFFFE && cb >= 22 {
+        let sub_d1 = read_mem_u32(eng.p_mixfmt, 24)
+        is_flt = sub_d1 == 3
+    }
+    eng.channels = if ch == 0 { 2 } else { ch }
+    eng.sample_rate = if sr < 8000 { 48000 } else { sr }
+    eng.bits_per_sample = if bps == 0 { 32 } else { bps }
+    eng.block_align = if ba == 0 { eng.channels * (eng.bits_per_sample / 8) } else { ba }
+    eng.is_float = is_flt
+    eng.state.sample_rate = eng.sample_rate
+
+    let hns_buf: u64 = 1000000
+    com_set_arg(mem, 0, VT_UI4, AUDCLNT_SHAREMODE_SHARED.to_u64())
+    com_set_arg(mem, 1, VT_UI4, AUDCLNT_STREAMFLAGS_LOOPBACK.to_u64())
+    com_set_arg(mem, 2, VT_I8, hns_buf)
+    com_set_arg(mem, 3, VT_I8, 0)
+    com_set_arg(mem, 4, VT_UI8, eng.p_mixfmt)
+    com_set_arg(mem, 5, VT_UI8, 0)
+    let hr5 = com_invoke(mem, eng.p_client, 3, 6)
+    eng.last_hr = hr5
+    if hr5 < 0 {
+        eng.stop_stream()
+        return false
+    }
+
+    write_mem_u32(mem, OFF_BUF_FRAMES, 0)
+    com_set_arg(mem, 0, VT_UI8, mem + OFF_BUF_FRAMES)
+    let _hrb = com_invoke(mem, eng.p_client, 4, 1)
+
+    write_mem_u64(mem, OFF_P_CAPTURE, 0)
+    com_set_arg(mem, 0, VT_UI8, mem + OFF_IID_CAPTURE)
+    com_set_arg(mem, 1, VT_UI8, mem + OFF_P_CAPTURE)
+    let hr6 = com_invoke(mem, eng.p_client, 14, 2)
+    eng.last_hr = hr6
+    if hr6 < 0 {
+        eng.stop_stream()
+        return false
+    }
+    eng.p_capture = read_mem_u64(mem, OFF_P_CAPTURE)
+    if eng.p_capture == 0 {
+        eng.stop_stream()
+        return false
+    }
+
+    let hr7 = com_invoke(mem, eng.p_client, 10, 0)
+    eng.last_hr = hr7
+    if hr7 < 0 {
+        eng.stop_stream()
+        return false
+    }
+
+    eng.started = true
+    eng.state.live_audio = true
+    true
+}
+
+priv fn WasapiEngine.push_sample(mut eng: WasapiEngine, s: f32) {
+    eng.ring[eng.ring_head] = s
+    eng.ring_head = (eng.ring_head + 1) & (FFT_N - 1)
+}
+
+priv fn WasapiEngine.drain_packets(mut eng: WasapiEngine) needs { Win32, std.Unsafe } {
+    if !eng.started || eng.p_capture == 0 { return }
+    let mem = eng.mem
+    let pkt_count: u32 = 0
+    let total_frames: u32 = 0
+    let max_pkts: u32 = 32
+    let need_reconnect = false
+
+    while pkt_count < max_pkts {
+        write_mem_u32(mem, OFF_NEXT_PKT, 0)
+        com_set_arg(mem, 0, VT_UI8, mem + OFF_NEXT_PKT)
+        let hr = com_invoke(mem, eng.p_capture, 5, 1)
+        if hr < 0 {
+            need_reconnect = true
+            break
+        }
+        let next = read_mem_u32(mem, OFF_NEXT_PKT)
+        if next == 0 { break }
+
+        write_mem_u64(mem, OFF_P_BUF, 0)
+        write_mem_u32(mem, OFF_NUM_FRAMES, 0)
+        write_mem_u32(mem, OFF_FLAGS, 0)
+        com_set_arg(mem, 0, VT_UI8, mem + OFF_P_BUF)
+        com_set_arg(mem, 1, VT_UI8, mem + OFF_NUM_FRAMES)
+        com_set_arg(mem, 2, VT_UI8, mem + OFF_FLAGS)
+        com_set_arg(mem, 3, VT_UI8, mem + OFF_DEV_POS)
+        com_set_arg(mem, 4, VT_UI8, mem + OFF_QPC_POS)
+        let hrg = com_invoke(mem, eng.p_capture, 3, 5)
+        if hrg < 0 {
+            need_reconnect = true
+            break
+        }
+
+        let p_buf = read_mem_u64(mem, OFF_P_BUF)
+        let n_frames = read_mem_u32(mem, OFF_NUM_FRAMES)
+        let flags = read_mem_u32(mem, OFF_FLAGS)
+
+        if (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || p_buf == 0 {
+            let silence_n = if n_frames > 1024 { 1024u32 } else { n_frames }
+            for _i in 0..silence_n {
+                eng.push_sample(0.0)
+            }
+        } else {
+            let ch = eng.channels.to_u64()
+            let ba = eng.block_align.to_u64()
+            let bps = eng.bits_per_sample
+            let is_flt = eng.is_float
+            let inv_ch = 1.0 / eng.channels.to_f32()
+            let start_f: u64 = if n_frames.to_u64() > FFT_N { n_frames.to_u64() - FFT_N } else { 0 }
+            for f in start_f..n_frames.to_u64() {
+                let frame_addr = p_buf + f * ba
+                let mono: f32 = 0.0
+                if is_flt && bps == 32 {
+                    for c in 0..ch {
+                        mono += read_mem_f32(frame_addr, c * 4)
+                    }
+                    mono = mono * inv_ch
+                } else if bps == 16 {
+                    for c in 0..ch {
+                        let s = read_mem_i16(frame_addr, c * 2)
+                        mono += s.to_f32() / 32768.0
+                    }
+                    mono = mono * inv_ch
+                } else if bps == 32 {
+                    for c in 0..ch {
+                        let s = read_mem_i32(frame_addr, c * 4)
+                        mono += s.to_f32() / 2147483648.0
+                    }
+                    mono = mono * inv_ch
+                } else if bps == 24 {
+                    for c in 0..ch {
+                        let off = c * 3
+                        let b0 = read_mem_u8(frame_addr, off).to_u32()
+                        let b1 = read_mem_u8(frame_addr, off + 1).to_u32()
+                        let b2 = read_mem_u8(frame_addr, off + 2).to_u32()
+                        let raw = b0 | (b1 << 8) | (b2 << 16)
+                        let s24: i32 = if (raw & 0x800000) != 0 { (raw | 0xFF000000).to_i32() } else { raw.to_i32() }
+                        mono += s24.to_f32() / 8388608.0
+                    }
+                    mono = mono * inv_ch
+                }
+                eng.push_sample(clamp_f32(mono, -1.5, 1.5))
+            }
+        }
+
+        com_set_arg(mem, 0, VT_UI4, n_frames.to_u64())
+        let _hrr = com_invoke(mem, eng.p_capture, 4, 1)
+        pkt_count += 1
+        total_frames += n_frames
+    }
+
+    eng.last_packets = pkt_count
+    eng.last_frames = total_frames
+    if need_reconnect {
+        eng.stop_stream()
+        eng.retry_timer = 1.5
+    }
+}
+
+pub fn WasapiEngine.update(mut eng: WasapiEngine, dt_in: f32, time_sec: f64, demo_mode: bool) needs { Win32, std.Unsafe } {
+    let dt = clamp_f32(dt_in, 0.001, 0.08)
+
+    let raw_bass: f32 = 0.0
+    let raw_lm: f32 = 0.0
+    let raw_mid: f32 = 0.0
+    let raw_tr: f32 = 0.0
+    let rms: f32 = 0.0
+
+    if demo_mode {
+        let t = time_sec.to_f32()
+        let beat = t * (128.0 / 60.0)
+        let bp = beat - beat.floor()
+        let bar_beat = (beat.floor().to_i32()) % 4
+        let kick = (0.0 - bp * 7.5).exp()
+        let sub = 0.35 * (bp * 6.2831853).sin().abs() * (0.0 - bp * 3.0).exp()
+        raw_bass = clamp_f32(kick * 1.15 + sub, 0.0, 1.2)
+        raw_lm = if bar_beat == 1 || bar_beat == 3 { clamp_f32((0.0 - bp * 10.5).exp() * 1.05, 0.0, 1.15) } else { 0.14 * (0.0 - bp * 6.0).exp() }
+        let clap_p = (beat + 0.5) - (beat + 0.5).floor()
+        raw_mid = clamp_f32(0.22 + 0.45 * (t * 2.1).sin().abs() + (0.0 - clap_p * 9.0).exp() * 0.65, 0.0, 1.15)
+        let hh = (beat * 2.0) - (beat * 2.0).floor()
+        raw_tr = clamp_f32((0.0 - hh * 15.0).exp() * 1.0, 0.0, 1.15)
+        rms = clamp_f32(raw_bass * 0.45 + raw_lm * 0.25 + raw_mid * 0.2 + raw_tr * 0.15, 0.0, 1.0)
+        eng.state.signal_present = true
+        eng.silence_sec = 0.0
+    } else {
+        if !eng.started {
+            eng.retry_timer -= dt
+            if eng.retry_timer <= 0.0 {
+                if !eng.connect() {
+                    eng.retry_timer = 2.0
+                }
+            }
+        }
+        eng.drain_packets()
+
+        let sum2: f32 = 0.0
+        for i in 0..FFT_N {
+            let s = eng.ring[i]
+            sum2 += s * s
+        }
+        rms = (sum2 / FFT_N.to_f32()).sqrt()
+
+        if rms > 0.0008 {
+            eng.silence_sec = 0.0
+            eng.state.signal_present = true
+        } else {
+            eng.silence_sec += dt
+            if eng.silence_sec > 0.9 {
+                eng.state.signal_present = false
+            }
+        }
+
+        eng.fft.compute_from_ring(eng.ring.view_of(), eng.ring_head)
+        let sr = eng.sample_rate
+        let e_bass = eng.fft.band_energy(sr, 30.0, 145.0)
+        let e_lm = eng.fft.band_energy(sr, 145.0, 680.0)
+        let e_mid = eng.fft.band_energy(sr, 680.0, 2650.0)
+        let e_tr = eng.fft.band_energy(sr, 2650.0, 12500.0)
+
+        // Responsive adaptive per-band AGC so quiet AND loud tracks hit cleanly!
+        let decay = clamp_f32(1.0 - dt * 0.34, 0.88, 0.999)
+        eng.peak_bass = if e_bass > eng.peak_bass { lerp_f32(eng.peak_bass, e_bass, 0.55) } else { eng.peak_bass * decay }
+        eng.peak_low_mid = if e_lm > eng.peak_low_mid { lerp_f32(eng.peak_low_mid, e_lm, 0.55) } else { eng.peak_low_mid * decay }
+        eng.peak_mid = if e_mid > eng.peak_mid { lerp_f32(eng.peak_mid, e_mid, 0.55) } else { eng.peak_mid * decay }
+        eng.peak_treble = if e_tr > eng.peak_treble { lerp_f32(eng.peak_treble, e_tr, 0.55) } else { eng.peak_treble * decay }
+        if eng.peak_bass < 0.008 { eng.peak_bass = 0.008 }
+        if eng.peak_low_mid < 0.006 { eng.peak_low_mid = 0.006 }
+        if eng.peak_mid < 0.004 { eng.peak_mid = 0.004 }
+        if eng.peak_treble < 0.0025 { eng.peak_treble = 0.0025 }
+
+        let gate = smoothstep_f32(0.0003, 0.0022, rms)
+        let nb = clamp_f32(e_bass / eng.peak_bass, 0.0, 1.35)
+        let nl = clamp_f32(e_lm / eng.peak_low_mid, 0.0, 1.35)
+        let nm = clamp_f32(e_mid / eng.peak_mid, 0.0, 1.35)
+        let nt = clamp_f32(e_tr / eng.peak_treble, 0.0, 1.35)
+        // Soft punch curve so dynamic beats pop visually without clipping
+        raw_bass = clamp_f32(nb.sqrt() * 1.12, 0.0, 1.35) * gate
+        raw_lm = clamp_f32(nl.sqrt() * 1.08, 0.0, 1.30) * gate
+        raw_mid = clamp_f32(nm.sqrt() * 1.05, 0.0, 1.25) * gate
+        raw_tr = clamp_f32(nt.sqrt() * 1.15, 0.0, 1.35) * gate
+    }
+
+    let s_bass = smooth_ar(eng.state.bass, raw_bass, dt, 0.016, 0.165)
+    let s_lm = smooth_ar(eng.state.low_mid, raw_lm, dt, 0.015, 0.125)
+    let s_mid = smooth_ar(eng.state.mid, raw_mid, dt, 0.020, 0.145)
+    let s_tr = smooth_ar(eng.state.treble, raw_tr, dt, 0.010, 0.085)
+
+    let d_bass = raw_bass - eng.prev_bass
+    let d_lm = raw_lm - eng.prev_low_mid
+    let d_mid = raw_mid - eng.prev_mid
+    let d_tr = raw_tr - eng.prev_treble
+    eng.prev_bass = raw_bass
+    eng.prev_low_mid = raw_lm
+    eng.prev_mid = raw_mid
+    eng.prev_treble = raw_tr
+
+    let h_bass = clamp_f32(eng.state.bass_hit * (0.0 - dt * 8.5).exp(), 0.0, 1.5)
+    if d_bass > 0.12 && raw_bass > 0.22 {
+        let boost = clamp_f32(d_bass * 2.1 + raw_bass * 0.42, 0.0, 1.45)
+        if boost > h_bass { h_bass = boost }
+    }
+    let h_min = clamp_f32(eng.state.min_hit * (0.0 - dt * 10.5).exp(), 0.0, 1.5)
+    if d_lm > 0.11 && raw_lm > 0.18 {
+        let boost = clamp_f32(d_lm * 2.25 + raw_lm * 0.35, 0.0, 1.40)
+        if boost > h_min { h_min = boost }
+    }
+    let h_max = clamp_f32(eng.state.max_hit * (0.0 - dt * 9.5).exp(), 0.0, 1.5)
+    if d_mid > 0.10 && raw_mid > 0.18 {
+        let boost = clamp_f32(d_mid * 2.2 + raw_mid * 0.35, 0.0, 1.40)
+        if boost > h_max { h_max = boost }
+    }
+    let h_close = clamp_f32(eng.state.close_hit * (0.0 - dt * 13.5).exp(), 0.0, 1.5)
+    if d_tr > 0.09 && raw_tr > 0.16 {
+        let boost = clamp_f32(d_tr * 2.4 + raw_tr * 0.4, 0.0, 1.45)
+        if boost > h_close { h_close = boost }
+    }
+
+    let drop_w = clamp_f32(eng.state.drop_wave * (0.0 - dt * 3.8).exp(), 0.0, 1.5)
+    if h_bass > 0.58 && h_bass > drop_w {
+        drop_w = h_bass
+    }
+
+    let hb = cardiac_lub_dub((time_sec * 1.13).to_f32())
+    eng.state.wave_phase += dt * (0.48 + s_bass * 1.75 + h_bass * 1.45)
+    if eng.state.wave_phase > 1000.0 { eng.state.wave_phase -= 1000.0 }
+
+    eng.state.bass = s_bass
+    eng.state.low_mid = s_lm
+    eng.state.mid = s_mid
+    eng.state.treble = s_tr
+    eng.state.bass_hit = h_bass
+    eng.state.min_hit = h_min
+    eng.state.max_hit = h_max
+    eng.state.close_hit = h_close
+    eng.state.rms = smooth_ar(eng.state.rms, rms, dt, 0.03, 0.18)
+    eng.state.drop_wave = drop_w
+    eng.state.heartbeat = hb
+}

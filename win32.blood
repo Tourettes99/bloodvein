@@ -1,0 +1,586 @@
+namespace bloodvein
+
+// ---------------------------------------------------------------------------
+// Exact Windows x64 C-ABI Structs (100% Pure Blood)
+// ---------------------------------------------------------------------------
+
+@repr(C)
+@derive(Copy)
+pub struct Rect {
+    left: i32
+    top: i32
+    right: i32
+    bottom: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Point {
+    x: i32
+    y: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Size {
+    cx: i32
+    cy: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BlendFunction {
+    blend_op: u8
+    blend_flags: u8
+    source_constant_alpha: u8
+    alpha_format: u8
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BitmapInfoHeader {
+    bi_size: u32
+    bi_width: i32
+    bi_height: i32
+    bi_planes: u16
+    bi_bit_count: u16
+    bi_compression: u32
+    bi_size_image: u32
+    bi_x_pels_per_meter: i32
+    bi_y_pels_per_meter: i32
+    bi_clr_used: u32
+    bi_clr_important: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BitmapInfo {
+    header: BitmapInfoHeader
+    rgb_quad: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct WndClassExW {
+    cb_size: u32
+    style: u32
+    lpfn_wnd_proc: u64
+    cb_cls_extra: i32
+    cb_wnd_extra: i32
+    h_instance: u64
+    h_icon: u64
+    h_cursor: u64
+    hbr_background: u64
+    lpsz_menu_name: u64
+    lpsz_class_name: u64
+    h_icon_sm: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Msg {
+    hwnd: u64
+    message: u32
+    pad0: u32
+    w_param: u64
+    l_param: i64
+    time: u32
+    pt_x: i32
+    pt_y: i32
+    l_private: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TitleBarInfo {
+    cb_size: u32
+    rc_title_bar: Rect
+    rg_title: u32
+    rg_reserved: u32
+    rg_min: u32
+    rg_max: u32
+    rg_help: u32
+    rg_close: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct MonitorInfo {
+    cb_size: u32
+    rc_monitor: Rect
+    rc_work: Rect
+    dw_flags: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct IconInfo {
+    f_icon: i32
+    x_hotspot: u32
+    y_hotspot: u32
+    pad0: u32
+    hbm_mask: u64
+    hbm_color: u64
+}
+
+// ---------------------------------------------------------------------------
+// Win32 / DWM / GDI / COM Constants
+// ---------------------------------------------------------------------------
+
+pub const WS_POPUP: u32 = 0x80000000
+pub const WS_VISIBLE: u32 = 0x10000000
+pub const WS_CAPTION: u32 = 0x00C00000
+pub const WS_SYSMENU: u32 = 0x00080000
+pub const WS_THICKFRAME: u32 = 0x00040000
+pub const WS_MINIMIZEBOX: u32 = 0x00020000
+pub const WS_MAXIMIZEBOX: u32 = 0x00010000
+pub const WS_CHILD: u32 = 0x40000000
+
+pub const WS_EX_LAYERED: u32 = 0x00080000
+pub const WS_EX_TRANSPARENT: u32 = 0x00000020
+pub const WS_EX_TOOLWINDOW: u32 = 0x00000080
+pub const WS_EX_APPWINDOW: u32 = 0x00040000
+pub const WS_EX_NOACTIVATE: u32 = 0x08000000
+pub const WS_EX_TOPMOST: u32 = 0x00000008
+pub const WS_EX_LAYOUTRTL: u32 = 0x00400000
+
+pub const GWL_STYLE: i32 = -16
+pub const GWL_EXSTYLE: i32 = -20
+
+pub const GW_HWNDPREV: u32 = 3
+pub const GW_HWNDNEXT: u32 = 2
+pub const GW_OWNER: u32 = 4
+
+pub const SW_HIDE: i32 = 0
+pub const SW_SHOWNOACTIVATE: i32 = 4
+
+pub const SWP_NOSIZE: u32 = 0x0001
+pub const SWP_NOMOVE: u32 = 0x0002
+pub const SWP_NOZORDER: u32 = 0x0004
+pub const SWP_NOACTIVATE: u32 = 0x0010
+pub const SWP_SHOWWINDOW: u32 = 0x0040
+pub const SWP_HIDEWINDOW: u32 = 0x0080
+pub const SWP_NOOWNERZORDER: u32 = 0x0200
+pub const SWP_NOSENDCHANGING: u32 = 0x0400
+
+pub const HWND_TOPMOST: u64 = 0xFFFFFFFFFFFFFFFF
+pub const HWND_NOTOPMOST: u64 = 0xFFFFFFFFFFFFFFFE
+pub const HWND_TOP: u64 = 0
+
+pub const ULW_ALPHA: u32 = 0x00000002
+pub const AC_SRC_OVER: u8 = 0
+pub const AC_SRC_ALPHA: u8 = 1
+pub const DIB_RGB_COLORS: u32 = 0
+pub const BI_RGB: u32 = 0
+pub const SRCCOPY: u32 = 0x00CC0020
+
+pub const PM_REMOVE: u32 = 0x0001
+pub const WM_QUIT: u32 = 0x0012
+pub const WM_HOTKEY: u32 = 0x0312
+pub const WM_APP_TRAY: u32 = 0x8001
+
+pub const DWMWA_CAPTION_BUTTON_BOUNDS: u32 = 5
+pub const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9
+pub const DWMWA_CLOAKED: u32 = 14
+pub const DWMWA_BORDER_COLOR: u32 = 34
+pub const DWMWA_COLOR_DEFAULT: u32 = 0xFFFFFFFF
+
+pub const SM_CYCAPTION: i32 = 4
+pub const SM_CXFRAME: i32 = 32
+pub const SM_CYFRAME: i32 = 33
+pub const SM_CXPADDEDBORDER: i32 = 92
+
+pub const MONITOR_DEFAULTTONEAREST: u32 = 2
+pub const STATE_SYSTEM_INVISIBLE: u32 = 0x00008000
+pub const STATE_SYSTEM_UNAVAILABLE: u32 = 0x00000001
+
+pub const MOD_ALT: u32 = 0x0001
+pub const MOD_CONTROL: u32 = 0x0002
+pub const MOD_NOREPEAT: u32 = 0x4000
+
+pub const NIM_ADD: u32 = 0
+pub const NIM_DELETE: u32 = 2
+pub const NIF_MESSAGE: u32 = 1
+pub const NIF_ICON: u32 = 2
+pub const NIF_TIP: u32 = 4
+
+pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: u64 = 0xFFFFFFFFFFFFFFFC
+pub const HEAP_ZERO_MEMORY: u32 = 0x00000008
+
+pub const COINIT_APARTMENTTHREADED: u32 = 2
+pub const COINIT_MULTITHREADED: u32 = 0
+pub const CLSCTX_ALL: u32 = 23
+pub const CC_STDCALL: u32 = 4
+
+pub const VT_I4: u16 = 3
+pub const VT_UI4: u16 = 19
+pub const VT_I8: u16 = 20
+pub const VT_UI8: u16 = 21
+
+pub const E_RENDER: u32 = 0
+pub const E_CONSOLE: u32 = 0
+pub const E_MULTIMEDIA: u32 = 1
+pub const AUDCLNT_SHAREMODE_SHARED: u32 = 0
+pub const AUDCLNT_STREAMFLAGS_LOOPBACK: u32 = 0x00020000
+pub const AUDCLNT_BUFFERFLAGS_SILENT: u32 = 0x2
+
+// ---------------------------------------------------------------------------
+// Direct Windows System DLL Extern Service Bindings (ZERO C code!)
+// ---------------------------------------------------------------------------
+
+pub extern service Win32 {
+    // kernel32
+    fn get_module_handle_w(name: Option<std.ffi.Ptr<u16>>) -> u64 = "GetModuleHandleW"
+    fn get_proc_address(hmod: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn get_tick_count64() -> u64 = "GetTickCount64"
+    fn qpc(mut out_count: i64) -> i32 = "QueryPerformanceCounter"
+    fn qpf(mut out_freq: i64) -> i32 = "QueryPerformanceFrequency"
+    fn sleep_ms(ms: u32) = "Sleep"
+    fn get_process_heap() -> u64 = "GetProcessHeap"
+    fn heap_alloc(heap: u64, flags: u32, bytes: u64) -> u64 = "HeapAlloc"
+    fn heap_free(heap: u64, flags: u32, ptr: u64) -> i32 = "HeapFree"
+    fn copy_mem(dst: u64, @ptr src: [u32], bytes: u64) = "RtlMoveMemory"
+    fn copy_mem_u8(dst: u64, @ptr src: [u8], bytes: u64) = "RtlMoveMemory"
+    fn get_last_error() -> u32 = "GetLastError"
+
+    // user32
+    fn register_class_ex_w(wc: WndClassExW) -> u16 = "RegisterClassExW"
+    fn unregister_class_w(class_name: u64, h_inst: u64) -> i32 = "UnregisterClassW"
+    fn create_window_ex_w(
+        ex_style: u32,
+        class_name: u64,
+        window_name: u64,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        hwnd_parent: u64,
+        h_menu: u64,
+        h_inst: u64,
+        param: u64,
+    ) -> u64 = "CreateWindowExW"
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow"
+    fn show_window(hwnd: u64, cmd: i32) -> i32 = "ShowWindow"
+    fn set_window_pos(hwnd: u64, insert_after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn update_layered_window(
+        hwnd: u64,
+        hdc_dst: u64,
+        ppt_dst: Point,
+        psize: Size,
+        hdc_src: u64,
+        ppt_src: Point,
+        cr_key: u32,
+        pblend: BlendFunction,
+        dw_flags: u32,
+    ) -> i32 = "UpdateLayeredWindow"
+    fn peek_message_w(mut msg: Msg, hwnd: u64, min_f: u32, max_f: u32, remove_msg: u32) -> i32 = "PeekMessageW"
+    fn translate_message(msg: Msg) -> i32 = "TranslateMessage"
+    fn dispatch_message_w(msg: Msg) -> i64 = "DispatchMessageW"
+    fn get_top_window(hwnd: u64) -> u64 = "GetTopWindow"
+    fn get_window(hwnd: u64, cmd: u32) -> u64 = "GetWindow"
+    fn get_foreground_window() -> u64 = "GetForegroundWindow"
+    fn is_window(hwnd: u64) -> i32 = "IsWindow"
+    fn is_window_visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn is_iconic(hwnd: u64) -> i32 = "IsIconic"
+    fn is_zoomed(hwnd: u64) -> i32 = "IsZoomed"
+    fn get_window_long_w(hwnd: u64, idx: i32) -> u32 = "GetWindowLongW"
+    fn get_window_rect(hwnd: u64, mut rect: Rect) -> i32 = "GetWindowRect"
+    fn get_client_rect(hwnd: u64, mut rect: Rect) -> i32 = "GetClientRect"
+    fn get_class_name_w(hwnd: u64, @ptr mut buf: [u16], max_count: i32) -> i32 = "GetClassNameW"
+    fn get_window_text_w(hwnd: u64, @ptr mut buf: [u16], max_count: i32) -> i32 = "GetWindowTextW"
+    fn get_title_bar_info(hwnd: u64, mut tbi: TitleBarInfo) -> i32 = "GetTitleBarInfo"
+    fn get_system_metrics(idx: i32) -> i32 = "GetSystemMetrics"
+    fn get_system_metrics_for_dpi(idx: i32, dpi: u32) -> i32 = "GetSystemMetricsForDpi"
+    fn get_dpi_for_window(hwnd: u64) -> u32 = "GetDpiForWindow"
+    fn set_process_dpi_awareness_context(ctx: u64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn monitor_from_window(hwnd: u64, flags: u32) -> u64 = "MonitorFromWindow"
+    fn get_monitor_info_w(hmon: u64, mut mi: MonitorInfo) -> i32 = "GetMonitorInfoW"
+    fn get_window_thread_process_id(hwnd: u64, mut out_pid: u32) -> u32 = "GetWindowThreadProcessId"
+    fn register_hot_key(hwnd: u64, id: i32, fs_mod: u32, vk: u32) -> i32 = "RegisterHotKey"
+    fn unregister_hot_key(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
+    fn get_dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, hdc: u64) -> i32 = "ReleaseDC"
+    fn create_icon_indirect(info: IconInfo) -> u64 = "CreateIconIndirect"
+    fn destroy_icon(hicon: u64) -> i32 = "DestroyIcon"
+    fn get_async_key_state(vk: i32) -> i16 = "GetAsyncKeyState"
+
+    // gdi32
+    fn create_compatible_dc(hdc: u64) -> u64 = "CreateCompatibleDC"
+    fn delete_dc(hdc: u64) -> i32 = "DeleteDC"
+    fn create_dib_section(
+        hdc: u64,
+        bmi: BitmapInfo,
+        usage: u32,
+        mut ppv_bits: u64,
+        h_section: u64,
+        offset: u32,
+    ) -> u64 = "CreateDIBSection"
+    fn select_object(hdc: u64, obj: u64) -> u64 = "SelectObject"
+    fn delete_object(obj: u64) -> i32 = "DeleteObject"
+    fn bit_blt(
+        hdc_dst: u64,
+        dx: i32,
+        dy: i32,
+        w: i32,
+        h: i32,
+        hdc_src: u64,
+        sx: i32,
+        sy: i32,
+        rop: u32,
+    ) -> i32 = "BitBlt"
+
+    // dwmapi
+    fn dwm_get_window_attribute_rect(hwnd: u64, attr: u32, mut rect: Rect, cb: u32) -> i32 = "DwmGetWindowAttribute"
+    fn dwm_get_window_attribute_u32(hwnd: u64, attr: u32, mut val: u32, cb: u32) -> i32 = "DwmGetWindowAttribute"
+    fn dwm_set_window_attribute_u32(hwnd: u64, attr: u32, mut val: u32, cb: u32) -> i32 = "DwmSetWindowAttribute"
+
+    // ole32 / oleaut32
+    fn co_initialize_ex(reserved: u64, coinit: u32) -> i32 = "CoInitializeEx"
+    fn co_uninitialize() = "CoUninitialize"
+    fn co_create_instance(
+        rclsid: u64,
+        outer: u64,
+        cls_ctx: u32,
+        riid: u64,
+        ppv: u64,
+    ) -> i32 = "CoCreateInstance"
+    fn co_task_mem_free(pv: u64) = "CoTaskMemFree"
+    fn disp_call_func(
+        pv_instance: u64,
+        ovft: u64,
+        cc: u32,
+        vt_return: u16,
+        c_actuals: u32,
+        prgvt: u64,
+        prgpvarg: u64,
+        pvarg_result: u64,
+    ) -> i32 = "DispCallFunc"
+    fn sys_free_string(bstr: u64) = "SysFreeString"
+    fn sys_string_len(bstr: u64) -> u32 = "SysStringLen"
+
+    // winmm
+    fn time_begin_period(period: u32) -> u32 = "timeBeginPeriod"
+    fn time_end_period(period: u32) -> u32 = "timeEndPeriod"
+
+    // shell32
+    fn shell_notify_icon_w(dw_msg: u32, lp_data: u64) -> i32 = "Shell_NotifyIconW"
+}
+
+// ---------------------------------------------------------------------------
+// Heap Raw Memory Helpers
+// ---------------------------------------------------------------------------
+
+pub fn heap_alloc_zero(bytes: u64) -> u64 needs { Win32 } {
+    let h = Win32.get_process_heap()
+    Win32.heap_alloc(h, HEAP_ZERO_MEMORY, bytes)
+}
+
+pub fn heap_free_ptr(ptr: u64) needs { Win32 } {
+    if ptr != 0 {
+        let h = Win32.get_process_heap()
+        let _r = Win32.heap_free(h, 0, ptr)
+    }
+}
+
+pub fn write_mem_u8(addr: u64, off: u64, val: u8) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(addr + off)
+    p.write(val)
+}
+
+pub fn write_mem_u16(addr: u64, off: u64, val: u16) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(addr + off)
+    p.write(val)
+}
+
+pub fn write_mem_u32(addr: u64, off: u64, val: u32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(addr + off)
+    p.write(val)
+}
+
+pub fn write_mem_u64(addr: u64, off: u64, val: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(addr + off)
+    p.write(val)
+}
+
+pub fn write_mem_i64(addr: u64, off: u64, val: i64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<i64> = std.ffi.MutPtr.from_raw(addr + off)
+    p.write(val)
+}
+
+pub fn read_mem_u8(addr: u64, off: u64) -> u8 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr + off)
+    p.read()
+}
+
+pub fn read_mem_u16(addr: u64, off: u64) -> u16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(addr + off)
+    p.read()
+}
+
+pub fn read_mem_i16(addr: u64, off: u64) -> i16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<i16> = std.ffi.Ptr.from_raw(addr + off)
+    p.read()
+}
+
+pub fn read_mem_u32(addr: u64, off: u64) -> u32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(addr + off)
+    p.read()
+}
+
+pub fn read_mem_i32(addr: u64, off: u64) -> i32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(addr + off)
+    p.read()
+}
+
+pub fn read_mem_u64(addr: u64, off: u64) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr + off)
+    p.read()
+}
+
+pub fn read_mem_f32(addr: u64, off: u64) -> f32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw(addr + off)
+    p.read()
+}
+
+pub fn bstr_to_lower_ascii(bstr: u64) -> str needs { Win32, std.Unsafe } {
+    if bstr == 0 { return "" }
+    let len = Win32.sys_string_len(bstr).to_u64()
+    if len == 0 { return "" }
+    let cap = if len > 64 { 64u64 } else { len }
+    let out = std.bytes.Bytes.with_capacity(cap)
+    for i in 0..cap {
+        let ch = read_mem_u16(bstr, i * 2)
+        if ch >= 65 && ch <= 90 {
+            out.push_byte((ch + 32).to_u8())
+        } else if ch >= 32 && ch < 127 {
+            out.push_byte(ch.to_u8())
+        } else {
+            out.push_byte('?')
+        }
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn alloc_utf16_ascii(s: str) -> u64 needs { Win32, std.Unsafe } {
+    let n = s.len()
+    let ptr = heap_alloc_zero((n + 1) * 2)
+    if ptr == 0 { return 0 }
+    for i in 0..n {
+        write_mem_u16(ptr, i * 2, s.byte(i).to_u16())
+    }
+    write_mem_u16(ptr, n * 2, 0)
+    ptr
+}
+
+pub fn write_utf16_ascii_fixed(addr: u64, off: u64, s: str, max_chars: u64) needs { std.Unsafe } {
+    let limit = if s.len() + 1 < max_chars { s.len() } else { if max_chars > 0 { max_chars - 1 } else { 0 } }
+    for i in 0..limit {
+        write_mem_u16(addr, off + i * 2, s.byte(i).to_u16())
+    }
+    if max_chars > 0 {
+        write_mem_u16(addr, off + limit * 2, 0)
+    }
+}
+
+pub fn utf16_buf_to_str(buf: [u16], len: i32) -> str {
+    if len <= 0 { return "" }
+    let n = len.to_u64()
+    let cap = if n < buf.len() { n } else { buf.len() }
+    let out = std.bytes.Bytes.with_capacity(cap)
+    for i in 0..cap {
+        let ch = buf[i]
+        if ch == 0 { break }
+        if ch >= 32 && ch < 127 {
+            out.push_byte(ch.to_u8())
+        } else {
+            out.push_byte('?')
+        }
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn qpc_now_sec(freq: i64) -> f64 needs { Win32 } {
+    let c: i64 = 0
+    let _r = Win32.qpc(mut c)
+    if freq <= 0 { return 0.0 }
+    c.to_f64() / freq.to_f64()
+}
+
+pub fn qpc_freq() -> i64 needs { Win32 } {
+    let f: i64 = 1
+    let _r = Win32.qpf(mut f)
+    if f <= 0 { 1 } else { f }
+}
+
+// ---------------------------------------------------------------------------
+// Math & Color Helpers (Pure Blood)
+// ---------------------------------------------------------------------------
+
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+pub fn smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 {
+    let denom = e1 - e0
+    if denom.abs() < 0.00001 { return 0.0 }
+    let t = clamp_f32((x - e0) / denom, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn clamp_i32(x: i32, lo: i32, hi: i32) -> i32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn max_i32(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+pub fn min_i32(a: i32, b: i32) -> i32 {
+    if a < b { a } else { b }
+}
+
+pub fn pack_premul_bgra(r_in: f32, g_in: f32, b_in: f32, a_in: f32) -> u32 {
+    let a = clamp_f32(a_in, 0.0, 1.0)
+    let r = clamp_f32(r_in, 0.0, 1.0) * a
+    let g = clamp_f32(g_in, 0.0, 1.0) * a
+    let b = clamp_f32(b_in, 0.0, 1.0) * a
+    let au = (a * 255.0 + 0.5).to_u32()
+    let ru = (r * 255.0 + 0.5).to_u32()
+    let gu = (g * 255.0 + 0.5).to_u32()
+    let bu = (b * 255.0 + 0.5).to_u32()
+    (au << 24) | (ru << 16) | (gu << 8) | bu
+}
+
+pub fn blend_over_premul(dst: u32, src_r: f32, src_g: f32, src_b: f32, src_a: f32) -> u32 {
+    let sa = clamp_f32(src_a, 0.0, 1.0)
+    if sa <= 0.002 { return dst }
+    let sr = clamp_f32(src_r, 0.0, 1.0) * sa
+    let sg = clamp_f32(src_g, 0.0, 1.0) * sa
+    let sb = clamp_f32(src_b, 0.0, 1.0) * sa
+    if sa >= 0.998 {
+        let au = 255u32
+        let ru = (sr * 255.0 + 0.5).to_u32()
+        let gu = (sg * 255.0 + 0.5).to_u32()
+        let bu = (sb * 255.0 + 0.5).to_u32()
+        return (au << 24) | (ru << 16) | (gu << 8) | bu
+    }
+    let inv = 1.0 - sa
+    let da = ((dst >> 24) & 0xFF).to_f32() / 255.0
+    let dr = ((dst >> 16) & 0xFF).to_f32() / 255.0
+    let dg = ((dst >> 8) & 0xFF).to_f32() / 255.0
+    let db = (dst & 0xFF).to_f32() / 255.0
+    let oa = clamp_f32(sa + da * inv, 0.0, 1.0)
+    let or_ = clamp_f32(sr + dr * inv, 0.0, oa)
+    let og = clamp_f32(sg + dg * inv, 0.0, oa)
+    let ob = clamp_f32(sb + db * inv, 0.0, oa)
+    let au = (oa * 255.0 + 0.5).to_u32()
+    let ru = (or_ * 255.0 + 0.5).to_u32()
+    let gu = (og * 255.0 + 0.5).to_u32()
+    let bu = (ob * 255.0 + 0.5).to_u32()
+    (au << 24) | (ru << 16) | (gu << 8) | bu
+}

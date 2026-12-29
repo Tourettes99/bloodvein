@@ -1,0 +1,161 @@
+Package {
+    name: "bloodvein"
+    version: "0.5.0"
+    entry: "bloodvein.main"
+    ffi: Ffi {
+        symbols: [
+            "bv_*",
+            // Windows: kernel32
+            "GetModuleHandleW",
+            "GetTickCount64",
+            "QueryPerformanceCounter",
+            "QueryPerformanceFrequency",
+            "Sleep",
+            "GetProcessHeap",
+            "HeapAlloc",
+            "HeapFree",
+            "RtlMoveMemory",
+            "GetLastError",
+            // Windows: user32
+            "RegisterClassExW",
+            "UnregisterClassW",
+            "CreateWindowExW",
+            "DestroyWindow",
+            "ShowWindow",
+            "SetWindowPos",
+            "UpdateLayeredWindow",
+            "PeekMessageW",
+            "TranslateMessage",
+            "DispatchMessageW",
+            "PostQuitMessage",
+            "DefWindowProcW",
+            "GetProcAddress",
+            "GetTopWindow",
+            "GetWindow",
+            "GetForegroundWindow",
+            "IsWindow",
+            "IsWindowVisible",
+            "IsIconic",
+            "IsZoomed",
+            "GetWindowLongW",
+            "GetWindowRect",
+            "GetClientRect",
+            "GetClassNameW",
+            "GetWindowTextW",
+            "GetTitleBarInfo",
+            "GetSystemMetrics",
+            "GetSystemMetricsForDpi",
+            "GetDpiForWindow",
+            "SetProcessDpiAwarenessContext",
+            "MonitorFromWindow",
+            "GetMonitorInfoW",
+            "GetWindowThreadProcessId",
+            "RegisterHotKey",
+            "UnregisterHotKey",
+            "GetDC",
+            "ReleaseDC",
+            "CreateIconIndirect",
+            "DestroyIcon",
+            "MessageBeep",
+            "GetAsyncKeyState",
+            // Windows: gdi32
+            "CreateCompatibleDC",
+            "DeleteDC",
+            "CreateDIBSection",
+            "SelectObject",
+            "DeleteObject",
+            "BitBlt",
+            // Windows: dwmapi
+            "DwmGetWindowAttribute",
+            "DwmSetWindowAttribute",
+            // Windows: ole32 / oleaut32 (WASAPI loopback + UIAutomation COM)
+            "CoInitializeEx",
+            "CoUninitialize",
+            "CoCreateInstance",
+            "CoTaskMemFree",
+            "DispCallFunc",
+            "SysFreeString",
+            "SysStringLen",
+            // Windows: winmm
+            "timeBeginPeriod",
+            "timeEndPeriod",
+            // Windows: shell32
+            "Shell_NotifyIconW",
+            // Linux (experimental): X11 / XFixes / PulseAudio / POSIX
+            "XOpenDisplay",
+            "XCloseDisplay",
+            "XDefaultScreen",
+            "XRootWindow",
+            "XDisplayWidth",
+            "XInternAtom",
+            "XGetWindowProperty",
+            "XFree",
+            "XGetWindowAttributes",
+            "XTranslateCoordinates",
+            "XMatchVisualInfo",
+            "XCreateColormap",
+            "XCreateWindow",
+            "XDestroyWindow",
+            "XMapWindow",
+            "XUnmapWindow",
+            "XMoveResizeWindow",
+            "XRaiseWindow",
+            "XCreateGC",
+            "XFreeGC",
+            "XCreateImage",
+            "XPutImage",
+            "XFlush",
+            "XFixesCreateRegion",
+            "XFixesSetWindowShapeRegion",
+            "XFixesDestroyRegion",
+            "usleep",
+            "malloc",
+            "free",
+            "clock_gettime",
+            "getenv",
+            "pa_simple_new",
+            "pa_simple_read",
+            "pa_simple_free",
+            // macOS (experimental): CoreGraphics / ApplicationServices
+            "AXIsProcessTrusted",
+            "CGPreflightScreenCaptureAccess",
+        ]
+        windows: Link {
+            libs: [
+                "user32",
+                "gdi32",
+                "dwmapi",
+                "kernel32",
+                "ole32",
+                "oleaut32",
+                "shell32",
+                "winmm",
+                "advapi32",
+            ]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+        linux: Link {
+            libs: [
+                "X11",
+                "Xext",
+                "Xfixes",
+                "pulse-simple",
+                "pulse",
+                "m",
+            ]
+        }
+        macos: Link {
+            frameworks: [
+                "CoreGraphics",
+                "ApplicationServices",
+                "CoreFoundation",
+            ]
+            libs: ["m"]
+        }
+    }
+    windows: Windows {
+        product: "BloodVein"
+        description: "Audio-reactive animated blood veins and 3-tier adaptive beat-reactive caption buttons for window title bars — 100% pure Blood"
+        company: "BloodVein"
+    }
+}

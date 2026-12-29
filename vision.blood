@@ -1,0 +1,335 @@
+namespace bloodvein
+
+// ---------------------------------------------------------------------------
+// 100% Pure Blood Tier-2 Title-Bar Caption Glyph Vision Detector (v0.5)
+// Works on dark, gray, colored, AND light title bars via O(N) 256-bin median
+// background luminance histogram. Supports:
+//   - 3-button trios ('—', '□', '×') evenly spaced (Discord, Spotify, Steam, etc.)
+//   - 2-button pairs (e.g. '? ×' or '— ×' dialogs)
+//   - 1-button close (compact utility/about/modal windows)
+//   - Both LTR (right-aligned) and RTL (left-aligned)!
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct GlyphCluster {
+    x0: i32
+    x1: i32
+    y0: i32
+    y1: i32
+    cx: i32
+    cy: i32
+    w: i32
+    h: i32
+}
+
+priv fn px_lum_i32(bgra: u32) -> i32 {
+    let r = ((bgra >> 16) & 0xFF).to_i32()
+    let g = ((bgra >> 8) & 0xFF).to_i32()
+    let b = (bgra & 0xFF).to_i32()
+    (r * 77 + g * 150 + b * 29) >> 8
+}
+
+pub fn detect_caption_glyphs_from_bgra(
+    px: [u32],
+    sw: i32,
+    sh: i32,
+    strip_x: i32,
+    strip_y: i32,
+    frame_edge: i32,
+    dpi: u32,
+    is_rtl: bool,
+) -> UiaCaptionResult {
+    let res = UiaCaptionResult.none()
+    if sw < 48 || sh < 16 { return res }
+    let scale = if dpi >= 72 { dpi.to_f32() / 96.0 } else { 1.0 }
+
+    let hist = Vec.filled<u32>(256, 0u32)
+    let samples: u32 = 0
+    let y_start: i32 = 2
+    let y_end = if sh > 4 { sh - 2 } else { sh }
+    let y = y_start
+    while y < y_end {
+        let row = (y * sw).to_u64()
+        let x: i32 = 0
+        while x < sw {
+            let lum = clamp_i32(px_lum_i32(px[row + x.to_u64()]), 0, 255)
+            hist[lum.to_u64()] = hist[lum.to_u64()] + 1
+            samples += 1
+            x += 2
+        }
+        y += 2
+    }
+    if samples == 0 { return res }
+    let half = samples / 2
+    let acc: u32 = 0
+    let bg_lum: i32 = 0
+    for bi in 0..256 {
+        acc += hist[bi]
+        if acc >= half {
+            bg_lum = bi.to_i32()
+            break
+        }
+    }
+
+    let thresh: i32 = 30
+    let col_hits = Vec.filled<i32>(sw.to_u64(), 0i32)
+    let col_y0 = Vec.filled<i32>(sw.to_u64(), sh)
+    let col_y1 = Vec.filled<i32>(sw.to_u64(), -1i32)
+    for sy in y_start..y_end {
+        let row = (sy * sw).to_u64()
+        for sx in 0..sw {
+            let lum = px_lum_i32(px[row + sx.to_u64()])
+            let diff = lum - bg_lum
+            let ad = if diff < 0 { 0 - diff } else { diff }
+            if ad >= thresh {
+                let xi = sx.to_u64()
+                col_hits[xi] = col_hits[xi] + 1
+                if sy < col_y0[xi] { col_y0[xi] = sy }
+                if sy > col_y1[xi] { col_y1[xi] = sy }
+            }
+        }
+    }
+
+    let gap_max = clamp_i32((2.0 * scale).to_i32(), 2, 5)
+    let min_gw = 3
+    let max_gw = clamp_i32((24.0 * scale).to_i32(), 16, 56)
+    let min_gh = 2
+    let max_gh = clamp_i32((28.0 * scale).to_i32(), 18, 64)
+
+    let clusters: Vec<GlyphCluster> = []
+    let cx0: i32 = -1
+    let cx1: i32 = -1
+    let cy0: i32 = sh
+    let cy1: i32 = -1
+    let gap: i32 = 0
+
+    for sx in 0..sw {
+        let xi = sx.to_u64()
+        if col_hits[xi] > 0 {
+            if cx0 < 0 {
+                cx0 = sx
+                cx1 = sx
+                cy0 = col_y0[xi]
+                cy1 = col_y1[xi]
+            } else {
+                cx1 = sx
+                if col_y0[xi] < cy0 { cy0 = col_y0[xi] }
+                if col_y1[xi] > cy1 { cy1 = col_y1[xi] }
+            }
+            gap = 0
+        } else if cx0 >= 0 {
+            gap += 1
+            if gap > gap_max {
+                let gw = cx1 - cx0 + 1
+                let gh = cy1 - cy0 + 1
+                if gw >= min_gw && gw <= max_gw && gh >= min_gh && gh <= max_gh {
+                    clusters.push(GlyphCluster {
+                        x0: cx0, x1: cx1, y0: cy0, y1: cy1,
+                        cx: (cx0 + cx1) / 2, cy: (cy0 + cy1) / 2,
+                        w: gw, h: gh,
+                    })
+                }
+                cx0 = -1
+            }
+        }
+    }
+    if cx0 >= 0 {
+        let gw = cx1 - cx0 + 1
+        let gh = cy1 - cy0 + 1
+        if gw >= min_gw && gw <= max_gw && gh >= min_gh && gh <= max_gh {
+            clusters.push(GlyphCluster {
+                x0: cx0, x1: cx1, y0: cy0, y1: cy1,
+                cx: (cx0 + cx1) / 2, cy: (cy0 + cy1) / 2,
+                w: gw, h: gh,
+            })
+        }
+    }
+
+    if clusters.len() == 0 { return res }
+
+    let sp_min = (22.0 * scale).to_i32()
+    let sp_max = (76.0 * scale).to_i32()
+    let sp_tol = (14.0 * scale).to_i32()
+    let y_tol = (12.0 * scale).to_i32()
+    let edge_max = (64.0 * scale).to_i32()
+    let n = clusters.len()
+
+    // 4a. Best 3-button evenly-spaced trio ('—', '□', '×')
+    if n >= 3 {
+        let best_i: i32 = -1
+        let best_score: i32 = 999999
+        for ci in 2..n {
+            let a = clusters[ci - 2]
+            let b = clusters[ci - 1]
+            let c = clusters[ci]
+            let outer_x = if is_rtl { strip_x + a.cx } else { strip_x + c.cx }
+            let dist_edge = if is_rtl { outer_x - frame_edge } else { frame_edge - outer_x }
+            if dist_edge >= 4 && dist_edge <= edge_max {
+                let d1 = b.cx - a.cx
+                let d2 = c.cx - b.cx
+                let sp_diff = if d2 > d1 { d2 - d1 } else { d1 - d2 }
+                let y_ab = if b.cy > a.cy { b.cy - a.cy } else { a.cy - b.cy }
+                let y_bc = if c.cy > b.cy { c.cy - b.cy } else { b.cy - c.cy }
+                if d1 >= sp_min && d1 <= sp_max && d2 >= sp_min && d2 <= sp_max
+                    && sp_diff <= sp_tol && y_ab <= y_tol && y_bc <= y_tol {
+                    let score = sp_diff * 4 + y_ab * 3 + y_bc * 3 + (dist_edge / 4)
+                    if score < best_score {
+                        best_score = score
+                        best_i = ci.to_i32()
+                    }
+                }
+            }
+        }
+        if best_i >= 2 {
+            let a = clusters[(best_i - 2).to_u64()]
+            let b = clusters[(best_i - 1).to_u64()]
+            let c = clusters[best_i.to_u64()]
+            let sp = (c.cx - a.cx) / 2
+            let half_bw = sp / 2
+            let avg_cy = (a.cy + b.cy + c.cy) / 3
+            let max_h = max_i32(max_i32(a.h, b.h), c.h)
+            let half_bh = clamp_i32(max_h / 2 + (8.0 * scale).to_i32(), (11.0 * scale).to_i32(), (22.0 * scale).to_i32())
+            let sy0 = max_i32(strip_y, strip_y + avg_cy - half_bh)
+            let sy1 = strip_y + avg_cy + half_bh
+            let ax = strip_x + a.cx
+            let bx = strip_x + b.cx
+            let cx = strip_x + c.cx
+            if is_rtl {
+                return UiaCaptionResult {
+                    valid: true, has_min: true, has_max: true, has_close: true,
+                    close_rc: Rect { left: max_i32(frame_edge, ax - half_bw - 2), top: sy0, right: ax + half_bw, bottom: sy1 },
+                    max_rc: Rect { left: bx - half_bw, top: sy0, right: bx + half_bw, bottom: sy1 },
+                    min_rc: Rect { left: cx - half_bw, top: sy0, right: cx + half_bw, bottom: sy1 },
+                }
+            }
+            return UiaCaptionResult {
+                valid: true, has_min: true, has_max: true, has_close: true,
+                min_rc: Rect { left: ax - half_bw, top: sy0, right: ax + half_bw, bottom: sy1 },
+                max_rc: Rect { left: bx - half_bw, top: sy0, right: bx + half_bw, bottom: sy1 },
+                close_rc: Rect { left: cx - half_bw, top: sy0, right: min_i32(frame_edge, cx + half_bw + 2), bottom: sy1 },
+            }
+        }
+    }
+
+    // 4b. Fallback 2-button pair (e.g. '— ×' or '? ×' dialogs!)
+    if n >= 2 {
+        let a = if is_rtl { clusters[0] } else { clusters[n - 2] }
+        let b = if is_rtl { clusters[1] } else { clusters[n - 1] }
+        let outer_x = if is_rtl { strip_x + a.cx } else { strip_x + b.cx }
+        let dist_edge = if is_rtl { outer_x - frame_edge } else { frame_edge - outer_x }
+        let d1 = b.cx - a.cx
+        let y_ab = if b.cy > a.cy { b.cy - a.cy } else { a.cy - b.cy }
+        if dist_edge >= 4 && dist_edge <= edge_max && d1 >= sp_min && d1 <= sp_max && y_ab <= y_tol {
+            let half_bw = d1 / 2
+            let avg_cy = (a.cy + b.cy) / 2
+            let half_bh = clamp_i32(max_i32(a.h, b.h) / 2 + (8.0 * scale).to_i32(), (11.0 * scale).to_i32(), (22.0 * scale).to_i32())
+            let sy0 = max_i32(strip_y, strip_y + avg_cy - half_bh)
+            let sy1 = strip_y + avg_cy + half_bh
+            let ax = strip_x + a.cx
+            let bx = strip_x + b.cx
+            let z = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+            if is_rtl {
+                return UiaCaptionResult {
+                    valid: true, has_min: true, has_max: false, has_close: true,
+                    close_rc: Rect { left: max_i32(frame_edge, ax - half_bw - 2), top: sy0, right: ax + half_bw, bottom: sy1 },
+                    max_rc: z,
+                    min_rc: Rect { left: bx - half_bw, top: sy0, right: bx + half_bw, bottom: sy1 },
+                }
+            }
+            return UiaCaptionResult {
+                valid: true, has_min: true, has_max: false, has_close: true,
+                min_rc: Rect { left: ax - half_bw, top: sy0, right: ax + half_bw, bottom: sy1 },
+                max_rc: z,
+                close_rc: Rect { left: bx - half_bw, top: sy0, right: min_i32(frame_edge, bx + half_bw + 2), bottom: sy1 },
+            }
+        }
+    }
+
+    // 4c. Fallback 1-button Close (compact modal / about / tool dialog!)
+    let only = if is_rtl { clusters[0] } else { clusters[n - 1] }
+    let ox = strip_x + only.cx
+    let dist_edge = if is_rtl { ox - frame_edge } else { frame_edge - ox }
+    if dist_edge >= 4 && dist_edge <= edge_max {
+        let half_bw = clamp_i32((20.0 * scale).to_i32(), 16, 48)
+        let half_bh = clamp_i32(only.h / 2 + (8.0 * scale).to_i32(), (11.0 * scale).to_i32(), (22.0 * scale).to_i32())
+        let z = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+        return UiaCaptionResult {
+            valid: true, has_min: false, has_max: false, has_close: true,
+            min_rc: z, max_rc: z,
+            close_rc: Rect {
+                left: if is_rtl { max_i32(frame_edge, ox - half_bw) } else { ox - half_bw },
+                top: max_i32(strip_y, strip_y + only.cy - half_bh),
+                right: if is_rtl { ox + half_bw } else { min_i32(frame_edge, ox + half_bw) },
+                bottom: strip_y + only.cy + half_bh,
+            },
+        }
+    }
+
+    res
+}
+
+pub fn probe_caption_buttons_vision(
+    bar_x: i32,
+    bar_y: i32,
+    bar_w: i32,
+    dpi: u32,
+    is_rtl: bool,
+) -> UiaCaptionResult needs { Win32, std.Unsafe } {
+    let scale = if dpi >= 72 { dpi.to_f32() / 96.0 } else { 1.0 }
+    let sw = min_i32(bar_w, (260.0 * scale).to_i32())
+    let sh = clamp_i32((42.0 * scale).to_i32(), 32, 96)
+    if sw < 48 || sh < 16 { return UiaCaptionResult.none() }
+    let strip_x = if is_rtl { bar_x } else { bar_x + bar_w - sw }
+    let strip_y = bar_y
+    let frame_edge = if is_rtl { bar_x } else { bar_x + bar_w }
+
+    let hdc_s = Win32.get_dc(0)
+    if hdc_s == 0 { return UiaCaptionResult.none() }
+    let hdc_m = Win32.create_compatible_dc(hdc_s)
+    if hdc_m == 0 {
+        let _r = Win32.release_dc(0, hdc_s)
+        return UiaCaptionResult.none()
+    }
+    let bmi = BitmapInfo {
+        header: BitmapInfoHeader {
+            bi_size: 40,
+            bi_width: sw,
+            bi_height: 0 - sh,
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: BI_RGB,
+            bi_size_image: 0,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        },
+        rgb_quad: 0,
+    }
+    let ppv: u64 = 0
+    let hbm = Win32.create_dib_section(hdc_s, bmi, DIB_RGB_COLORS, mut ppv, 0, 0)
+    if hbm == 0 || ppv == 0 {
+        if hbm != 0 { let _d = Win32.delete_object(hbm) }
+        let _dc = Win32.delete_dc(hdc_m)
+        let _r = Win32.release_dc(0, hdc_s)
+        return UiaCaptionResult.none()
+    }
+    let old_o = Win32.select_object(hdc_m, hbm)
+    let ok = Win32.bit_blt(hdc_m, 0, 0, sw, sh, hdc_s, strip_x, strip_y, SRCCOPY)
+
+    let res = UiaCaptionResult.none()
+    if ok != 0 {
+        let total = (sw * sh).to_u64()
+        let buf = Vec.filled<u32>(total, 0u32)
+        for i in 0..total {
+            buf[i] = read_mem_u32(ppv, i * 4)
+        }
+        res = detect_caption_glyphs_from_bgra(buf.view_of(), sw, sh, strip_x, strip_y, frame_edge, dpi, is_rtl)
+    }
+
+    let _ro = Win32.select_object(hdc_m, old_o)
+    let _do = Win32.delete_object(hbm)
+    let _dc = Win32.delete_dc(hdc_m)
+    let _rs = Win32.release_dc(0, hdc_s)
+    res
+}

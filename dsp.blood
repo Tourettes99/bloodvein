@@ -1,0 +1,344 @@
+namespace bloodvein
+
+// ---------------------------------------------------------------------------
+// 100% Pure Blood Cross-Platform DSP Core (Windows / Linux / macOS)
+// 1024-point Cooley-Tukey Radix-2 FFT + Hann Window + Adaptive AGC
+// + Multi-Band Spectral-Flux Beat/Onset Tracker + Cardiac Resting Pulse
+// ---------------------------------------------------------------------------
+
+pub const FFT_N: u64 = 1024
+pub const FFT_HALF: u64 = 512
+
+@derive(Copy)
+pub struct AudioState {
+    bass: f32            // 30-145 Hz  -> title-bar vein swelling, pressure waves & crimson glow
+    low_mid: f32         // 145-680 Hz -> Minimize button blood blink
+    mid: f32             // 680-2650 Hz -> Maximize button blood blink
+    treble: f32          // 2650-12.5k Hz -> Close button blood blink & micro-sparks
+    bass_hit: f32
+    min_hit: f32
+    max_hit: f32
+    close_hit: f32
+    rms: f32
+    drop_wave: f32
+    wave_phase: f32
+    heartbeat: f32
+    live_audio: bool
+    signal_present: bool
+    sample_rate: u32
+}
+
+pub fn AudioState.zero() -> AudioState {
+    AudioState {
+        bass: 0.0,
+        low_mid: 0.0,
+        mid: 0.0,
+        treble: 0.0,
+        bass_hit: 0.0,
+        min_hit: 0.0,
+        max_hit: 0.0,
+        close_hit: 0.0,
+        rms: 0.0,
+        drop_wave: 0.0,
+        wave_phase: 0.0,
+        heartbeat: 0.0,
+        live_audio: false,
+        signal_present: false,
+        sample_rate: 48000,
+    }
+}
+
+pub fn cardiac_lub_dub(p_in: f32) -> f32 {
+    let p = p_in - p_in.floor()
+    let d1 = (p - 0.14) / 0.062
+    let d2 = (p - 0.30) / 0.088
+    let lub = (0.0 - d1 * d1).exp()
+    let dub = 0.52 * (0.0 - d2 * d2).exp()
+    clamp_f32(lub + dub, 0.0, 1.1)
+}
+
+pub fn smooth_ar(cur: f32, target: f32, dt: f32, attack_s: f32, release_s: f32) -> f32 {
+    let tau = if target > cur { attack_s } else { release_s }
+    let alpha = clamp_f32(1.0 - (0.0 - dt / tau).exp(), 0.0, 1.0)
+    cur + (target - cur) * alpha
+}
+
+// ---------------------------------------------------------------------------
+// Pure Blood 1024-pt Radix-2 Cooley-Tukey FFT
+// ---------------------------------------------------------------------------
+
+pub struct FftEngine {
+    hann: Vec<f32>
+    bitrev: Vec<u32>
+    re: Vec<f32>
+    im: Vec<f32>
+    mag: Vec<f32>
+}
+
+pub fn build_fft() -> FftEngine {
+    let hann = Vec.filled<f32>(FFT_N, 0.0f32)
+    let pi2: f32 = 6.28318530718
+    for i in 0..FFT_N {
+        let ang = pi2 * i.to_f32() / (FFT_N - 1).to_f32()
+        hann[i] = 0.5 - 0.5 * ang.cos()
+    }
+    let bitrev = Vec.filled<u32>(FFT_N, 0u32)
+    for i in 0..FFT_N {
+        let x = i.to_u32()
+        let r: u32 = 0
+        for _b in 0..10 {
+            r = (r << 1) | (x & 1)
+            x = x >> 1
+        }
+        bitrev[i] = r
+    }
+    FftEngine {
+        hann: hann,
+        bitrev: bitrev,
+        re: Vec.filled<f32>(FFT_N, 0.0f32),
+        im: Vec.filled<f32>(FFT_N, 0.0f32),
+        mag: Vec.filled<f32>(FFT_HALF, 0.0f32),
+    }
+}
+
+pub fn FftEngine.compute_from_ring(mut fft: FftEngine, ring: [f32], head: u64) {
+    let mask = FFT_N - 1
+    for i in 0..FFT_N {
+        let src = (head + i) & mask
+        let dst = fft.bitrev[i].to_u64()
+        fft.re[dst] = ring[src] * fft.hann[i]
+        fft.im[dst] = 0.0
+    }
+
+    let len: u64 = 2
+    while len <= FFT_N {
+        let half = len >> 1
+        let ang_step: f32 = -6.28318530718 / len.to_f32()
+        let wlr = ang_step.cos()
+        let wli = ang_step.sin()
+        let start: u64 = 0
+        while start < FFT_N {
+            let wr: f32 = 1.0
+            let wi: f32 = 0.0
+            for k in 0..half {
+                let i0 = start + k
+                let i1 = i0 + half
+                let tr = wr * fft.re[i1] - wi * fft.im[i1]
+                let ti = wr * fft.im[i1] + wi * fft.re[i1]
+                let ur = fft.re[i0]
+                let ui = fft.im[i0]
+                fft.re[i0] = ur + tr
+                fft.im[i0] = ui + ti
+                fft.re[i1] = ur - tr
+                fft.im[i1] = ui - ti
+                let nwr = wr * wlr - wi * wli
+                wi = wr * wli + wi * wlr
+                wr = nwr
+            }
+            start += len
+        }
+        len = len << 1
+    }
+
+    let inv_n: f32 = 2.0 / FFT_N.to_f32()
+    for i in 0..FFT_HALF {
+        let rr = fft.re[i]
+        let ii = fft.im[i]
+        fft.mag[i] = (rr * rr + ii * ii).sqrt() * inv_n
+    }
+}
+
+pub fn FftEngine.compute(mut fft: FftEngine, samples: [f32]) {
+    fft.compute_from_ring(samples, 0)
+}
+
+pub fn FftEngine.band_energy(fft: FftEngine, sample_rate: u32, f_lo: f32, f_hi: f32) -> f32 {
+    let sr = if sample_rate > 0 { sample_rate.to_f32() } else { 48000.0 }
+    let hz_per_bin = sr / FFT_N.to_f32()
+    let b0 = clamp_i32((f_lo / hz_per_bin).floor().to_i32(), 1, (FFT_HALF - 1).to_i32()).to_u64()
+    let b1 = clamp_i32((f_hi / hz_per_bin).ceil().to_i32(), b0.to_i32(), (FFT_HALF - 1).to_i32()).to_u64()
+    let sum: f32 = 0.0
+    let peak: f32 = 0.0
+    let cnt: f32 = 0.0
+    for i in b0..=b1 {
+        let m = fft.mag[i]
+        sum += m
+        if m > peak { peak = m }
+        cnt += 1.0
+    }
+    if cnt <= 0.0 { return 0.0 }
+    (sum / cnt) * 0.50 + peak * 0.50
+}
+
+// ---------------------------------------------------------------------------
+// Portable BeatTracker (shared by Linux PulseAudio/PipeWire & macOS runner)
+// ---------------------------------------------------------------------------
+
+pub struct BeatTracker {
+    sample_rate: u32
+    ring: Vec<f32>
+    ring_head: u64
+    fft: FftEngine
+    peak_bass: f32
+    peak_low_mid: f32
+    peak_mid: f32
+    peak_treble: f32
+    prev_bass: f32
+    prev_low_mid: f32
+    prev_mid: f32
+    prev_treble: f32
+    silence_sec: f32
+    state: AudioState
+}
+
+pub fn BeatTracker.new(sample_rate: u32) -> BeatTracker {
+    let sr = if sample_rate >= 8000 { sample_rate } else { 48000 }
+    let st = AudioState.zero()
+    st.sample_rate = sr
+    BeatTracker {
+        sample_rate: sr,
+        ring: Vec.filled<f32>(FFT_N, 0.0f32),
+        ring_head: 0,
+        fft: build_fft(),
+        peak_bass: 0.015,
+        peak_low_mid: 0.012,
+        peak_mid: 0.008,
+        peak_treble: 0.005,
+        prev_bass: 0.0,
+        prev_low_mid: 0.0,
+        prev_mid: 0.0,
+        prev_treble: 0.0,
+        silence_sec: 10.0,
+        state: st,
+    }
+}
+
+pub fn BeatTracker.push_sample(mut bt: BeatTracker, s: f32) {
+    bt.ring[bt.ring_head] = clamp_f32(s, -1.5, 1.5)
+    bt.ring_head = (bt.ring_head + 1) & (FFT_N - 1)
+}
+
+pub fn BeatTracker.step(mut bt: BeatTracker, dt_in: f32, time_sec: f64, demo_mode: bool) {
+    let dt = clamp_f32(dt_in, 0.001, 0.08)
+    let raw_bass: f32 = 0.0
+    let raw_lm: f32 = 0.0
+    let raw_mid: f32 = 0.0
+    let raw_tr: f32 = 0.0
+    let rms: f32 = 0.0
+
+    if demo_mode {
+        let t = time_sec.to_f32()
+        let beat = t * (128.0 / 60.0)
+        let bp = beat - beat.floor()
+        let bar_beat = (beat.floor().to_i32()) % 4
+        let kick = (0.0 - bp * 7.5).exp()
+        let sub = 0.35 * (bp * 6.2831853).sin().abs() * (0.0 - bp * 3.0).exp()
+        raw_bass = clamp_f32(kick * 1.15 + sub, 0.0, 1.2)
+        raw_lm = if bar_beat == 1 || bar_beat == 3 {
+            clamp_f32((0.0 - bp * 10.5).exp() * 1.05, 0.0, 1.15)
+        } else {
+            0.14 * (0.0 - bp * 6.0).exp()
+        }
+        let clap_p = (beat + 0.5) - (beat + 0.5).floor()
+        raw_mid = clamp_f32(0.22 + 0.45 * (t * 2.1).sin().abs() + (0.0 - clap_p * 9.0).exp() * 0.65, 0.0, 1.15)
+        let hh = (beat * 2.0) - (beat * 2.0).floor()
+        raw_tr = clamp_f32((0.0 - hh * 15.0).exp() * 1.0, 0.0, 1.15)
+        rms = clamp_f32(raw_bass * 0.45 + raw_lm * 0.25 + raw_mid * 0.2 + raw_tr * 0.15, 0.0, 1.0)
+        bt.state.signal_present = true
+        bt.silence_sec = 0.0
+    } else {
+        let sum2: f32 = 0.0
+        for i in 0..FFT_N {
+            let s = bt.ring[i]
+            sum2 += s * s
+        }
+        rms = (sum2 / FFT_N.to_f32()).sqrt()
+        if rms > 0.0008 {
+            bt.silence_sec = 0.0
+            bt.state.signal_present = true
+        } else {
+            bt.silence_sec += dt
+            if bt.silence_sec > 0.9 {
+                bt.state.signal_present = false
+            }
+        }
+        bt.fft.compute_from_ring(bt.ring.view_of(), bt.ring_head)
+        let sr = bt.sample_rate
+        let e_bass = bt.fft.band_energy(sr, 30.0, 145.0)
+        let e_lm = bt.fft.band_energy(sr, 145.0, 680.0)
+        let e_mid = bt.fft.band_energy(sr, 680.0, 2650.0)
+        let e_tr = bt.fft.band_energy(sr, 2650.0, 12500.0)
+
+        let decay = clamp_f32(1.0 - dt * 0.34, 0.88, 0.999)
+        bt.peak_bass = if e_bass > bt.peak_bass { lerp_f32(bt.peak_bass, e_bass, 0.55) } else { bt.peak_bass * decay }
+        bt.peak_low_mid = if e_lm > bt.peak_low_mid { lerp_f32(bt.peak_low_mid, e_lm, 0.55) } else { bt.peak_low_mid * decay }
+        bt.peak_mid = if e_mid > bt.peak_mid { lerp_f32(bt.peak_mid, e_mid, 0.55) } else { bt.peak_mid * decay }
+        bt.peak_treble = if e_tr > bt.peak_treble { lerp_f32(bt.peak_treble, e_tr, 0.55) } else { bt.peak_treble * decay }
+        if bt.peak_bass < 0.008 { bt.peak_bass = 0.008 }
+        if bt.peak_low_mid < 0.006 { bt.peak_low_mid = 0.006 }
+        if bt.peak_mid < 0.004 { bt.peak_mid = 0.004 }
+        if bt.peak_treble < 0.0025 { bt.peak_treble = 0.0025 }
+
+        let gate = smoothstep_f32(0.0003, 0.0022, rms)
+        raw_bass = clamp_f32(clamp_f32(e_bass / bt.peak_bass, 0.0, 1.35).sqrt() * 1.12, 0.0, 1.35) * gate
+        raw_lm = clamp_f32(clamp_f32(e_lm / bt.peak_low_mid, 0.0, 1.35).sqrt() * 1.08, 0.0, 1.30) * gate
+        raw_mid = clamp_f32(clamp_f32(e_mid / bt.peak_mid, 0.0, 1.35).sqrt() * 1.05, 0.0, 1.25) * gate
+        raw_tr = clamp_f32(clamp_f32(e_tr / bt.peak_treble, 0.0, 1.35).sqrt() * 1.15, 0.0, 1.35) * gate
+    }
+
+    let s_bass = smooth_ar(bt.state.bass, raw_bass, dt, 0.016, 0.165)
+    let s_lm = smooth_ar(bt.state.low_mid, raw_lm, dt, 0.015, 0.125)
+    let s_mid = smooth_ar(bt.state.mid, raw_mid, dt, 0.020, 0.145)
+    let s_tr = smooth_ar(bt.state.treble, raw_tr, dt, 0.010, 0.085)
+
+    let d_bass = raw_bass - bt.prev_bass
+    let d_lm = raw_lm - bt.prev_low_mid
+    let d_mid = raw_mid - bt.prev_mid
+    let d_tr = raw_tr - bt.prev_treble
+    bt.prev_bass = raw_bass
+    bt.prev_low_mid = raw_lm
+    bt.prev_mid = raw_mid
+    bt.prev_treble = raw_tr
+
+    let h_bass = clamp_f32(bt.state.bass_hit * (0.0 - dt * 8.5).exp(), 0.0, 1.5)
+    if d_bass > 0.12 && raw_bass > 0.22 {
+        let boost = clamp_f32(d_bass * 2.1 + raw_bass * 0.42, 0.0, 1.45)
+        if boost > h_bass { h_bass = boost }
+    }
+    let h_min = clamp_f32(bt.state.min_hit * (0.0 - dt * 10.5).exp(), 0.0, 1.5)
+    if d_lm > 0.11 && raw_lm > 0.18 {
+        let boost = clamp_f32(d_lm * 2.25 + raw_lm * 0.35, 0.0, 1.40)
+        if boost > h_min { h_min = boost }
+    }
+    let h_max = clamp_f32(bt.state.max_hit * (0.0 - dt * 9.5).exp(), 0.0, 1.5)
+    if d_mid > 0.10 && raw_mid > 0.18 {
+        let boost = clamp_f32(d_mid * 2.2 + raw_mid * 0.35, 0.0, 1.40)
+        if boost > h_max { h_max = boost }
+    }
+    let h_close = clamp_f32(bt.state.close_hit * (0.0 - dt * 13.5).exp(), 0.0, 1.5)
+    if d_tr > 0.09 && raw_tr > 0.16 {
+        let boost = clamp_f32(d_tr * 2.4 + raw_tr * 0.4, 0.0, 1.45)
+        if boost > h_close { h_close = boost }
+    }
+
+    let drop_w = clamp_f32(bt.state.drop_wave * (0.0 - dt * 3.8).exp(), 0.0, 1.5)
+    if h_bass > 0.58 && h_bass > drop_w {
+        drop_w = h_bass
+    }
+
+    let hb = cardiac_lub_dub((time_sec * 1.13).to_f32())
+    bt.state.wave_phase += dt * (0.48 + s_bass * 1.75 + h_bass * 1.45)
+    if bt.state.wave_phase > 1000.0 { bt.state.wave_phase -= 1000.0 }
+
+    bt.state.bass = s_bass
+    bt.state.low_mid = s_lm
+    bt.state.mid = s_mid
+    bt.state.treble = s_tr
+    bt.state.bass_hit = h_bass
+    bt.state.min_hit = h_min
+    bt.state.max_hit = h_max
+    bt.state.close_hit = h_close
+    bt.state.rms = smooth_ar(bt.state.rms, rms, dt, 0.03, 0.18)
+    bt.state.drop_wave = drop_w
+    bt.state.heartbeat = hb
+}

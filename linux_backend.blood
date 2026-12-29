@@ -1,0 +1,408 @@
+namespace bloodvein
+
+// ---------------------------------------------------------------------------
+// 100% Pure Blood Linux X11 + PulseAudio/PipeWire Backend (EXPERIMENTAL)
+// Runtime-tested status: Windows 11 is verified live; Linux X11 is provided
+// for community builds on X11 desktops (XFCE, KDE/X11, GNOME/X11, i3, bspwm).
+// Note: Native Wayland compositors isolate windows and block cross-app overlays.
+// ---------------------------------------------------------------------------
+
+const X_INPUT_OUTPUT: u32 = 1
+const X_TRUE_COLOR: i32 = 4
+const X_Z_PIXMAP: i32 = 2
+const X_CW_BACK_PIXEL: u64 = 1 << 1
+const X_CW_BORDER_PIXEL: u64 = 1 << 3
+const X_CW_OVERRIDE_REDIRECT: u64 = 1 << 9
+const X_CW_COLORMAP: u64 = 1 << 13
+const X_SHAPE_INPUT: i32 = 2
+const X_CLOCK_MONOTONIC: i32 = 1
+const PA_STREAM_RECORD: i32 = 2
+const PA_SAMPLE_FLOAT32LE: i32 = 5
+
+@repr(C)
+@derive(Copy)
+pub struct PosixTimespec {
+    tv_sec: i64
+    tv_nsec: i64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct XVisualInfo {
+    visual: u64
+    visualid: u64
+    screen: i32
+    depth: i32
+    class: i32
+    pad0: u32
+    red_mask: u64
+    green_mask: u64
+    blue_mask: u64
+    colormap_size: i32
+    bits_per_rgb: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct XSetWindowAttributes {
+    background_pixmap: u64
+    background_pixel: u64
+    border_pixmap: u64
+    border_pixel: u64
+    bit_gravity: i32
+    win_gravity: i32
+    backing_store: i32
+    pad0: i32
+    backing_planes: u64
+    backing_pixel: u64
+    save_under: i32
+    pad1: i32
+    event_mask: i64
+    do_not_propagate_mask: i64
+    override_redirect: i32
+    pad2: i32
+    colormap: u64
+    cursor: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct PaSampleSpec {
+    format: i32
+    rate: u32
+    channels: u8
+    pad0: u8
+    pad1: u8
+    pad2: u8
+}
+
+pub extern service LinuxX11 {
+    fn x_open_display(name: u64) -> u64 = "XOpenDisplay"
+    fn x_close_display(dpy: u64) -> i32 = "XCloseDisplay"
+    fn x_default_screen(dpy: u64) -> i32 = "XDefaultScreen"
+    fn x_root_window(dpy: u64, screen: i32) -> u64 = "XRootWindow"
+    fn x_display_width(dpy: u64, screen: i32) -> i32 = "XDisplayWidth"
+    fn x_intern_atom(dpy: u64, name: std.ffi.CStr, only_if_exists: i32) -> u64 = "XInternAtom"
+    fn x_get_window_property(
+        dpy: u64,
+        win: u64,
+        prop: u64,
+        long_off: i64,
+        long_len: i64,
+        del: i32,
+        req_type: u64,
+        mut actual_type: u64,
+        mut actual_fmt: i32,
+        mut nitems: u64,
+        mut bytes_after: u64,
+        mut prop_ret: u64,
+    ) -> i32 = "XGetWindowProperty"
+    fn x_free(data: u64) -> i32 = "XFree"
+    fn x_get_window_attributes(dpy: u64, win: u64, attr_buf: u64) -> i32 = "XGetWindowAttributes"
+    fn x_translate_coordinates(
+        dpy: u64,
+        src_w: u64,
+        dst_w: u64,
+        src_x: i32,
+        src_y: i32,
+        mut dst_x: i32,
+        mut dst_y: i32,
+        mut child: u64,
+    ) -> i32 = "XTranslateCoordinates"
+    fn x_match_visual_info(dpy: u64, screen: i32, depth: i32, class: i32, mut vinfo: XVisualInfo) -> i32 = "XMatchVisualInfo"
+    fn x_create_colormap(dpy: u64, win: u64, visual: u64, alloc: i32) -> u64 = "XCreateColormap"
+    fn x_create_window(
+        dpy: u64,
+        parent: u64,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        border_w: u32,
+        depth: i32,
+        class: u32,
+        visual: u64,
+        valuemask: u64,
+        attrs: XSetWindowAttributes,
+    ) -> u64 = "XCreateWindow"
+    fn x_destroy_window(dpy: u64, win: u64) -> i32 = "XDestroyWindow"
+    fn x_map_window(dpy: u64, win: u64) -> i32 = "XMapWindow"
+    fn x_unmap_window(dpy: u64, win: u64) -> i32 = "XUnmapWindow"
+    fn x_move_resize_window(dpy: u64, win: u64, x: i32, y: i32, w: u32, h: u32) -> i32 = "XMoveResizeWindow"
+    fn x_raise_window(dpy: u64, win: u64) -> i32 = "XRaiseWindow"
+    fn x_create_gc(dpy: u64, drawable: u64, valuemask: u64, values: u64) -> u64 = "XCreateGC"
+    fn x_free_gc(dpy: u64, gc: u64) -> i32 = "XFreeGC"
+    fn x_create_image(
+        dpy: u64,
+        visual: u64,
+        depth: u32,
+        format: i32,
+        offset: i32,
+        data: u64,
+        w: u32,
+        h: u32,
+        bitmap_pad: i32,
+        bytes_per_line: i32,
+    ) -> u64 = "XCreateImage"
+    fn x_put_image(
+        dpy: u64,
+        drawable: u64,
+        gc: u64,
+        image: u64,
+        src_x: i32,
+        src_y: i32,
+        dst_x: i32,
+        dst_y: i32,
+        w: u32,
+        h: u32,
+    ) -> i32 = "XPutImage"
+    fn x_flush(dpy: u64) -> i32 = "XFlush"
+    fn x_fixes_create_region(dpy: u64, rects: u64, nrects: i32) -> u64 = "XFixesCreateRegion"
+    fn x_fixes_set_shape_region(dpy: u64, win: u64, kind: i32, x_off: i32, y_off: i32, rgn: u64) = "XFixesSetWindowShapeRegion"
+    fn x_fixes_destroy_region(dpy: u64, rgn: u64) = "XFixesDestroyRegion"
+    fn x_usleep(usec: u32) -> i32 = "usleep"
+    fn x_malloc(bytes: u64) -> u64 = "malloc"
+    fn x_free_c(ptr: u64) = "free"
+    fn x_clock_gettime(clk_id: i32, mut ts: PosixTimespec) -> i32 = "clock_gettime"
+    fn x_getenv(name: std.ffi.CStr) -> u64 = "getenv"
+    fn pa_simple_new(
+        server: u64,
+        name: std.ffi.CStr,
+        dir: i32,
+        dev: u64,
+        stream_name: std.ffi.CStr,
+        ss: PaSampleSpec,
+        map: u64,
+        attr: u64,
+        mut err: i32,
+    ) -> u64 = "pa_simple_new"
+    fn pa_simple_read(pa: u64, data: u64, bytes: u64, mut err: i32) -> i32 = "pa_simple_read"
+    fn pa_simple_free(pa: u64) = "pa_simple_free"
+}
+
+priv fn posix_now_sec() -> f64 needs { LinuxX11 } {
+    let ts = PosixTimespec { tv_sec: 0, tv_nsec: 0 }
+    let _rc = LinuxX11.x_clock_gettime(X_CLOCK_MONOTONIC, mut ts)
+    ts.tv_sec.to_f64() + ts.tv_nsec.to_f64() / 1000000000.0
+}
+
+priv fn x_get_active_window(dpy: u64, root: u64, atom_active: u64) -> u64 needs { LinuxX11, std.Unsafe } {
+    let atype: u64 = 0
+    let afmt: i32 = 0
+    let nitems: u64 = 0
+    let after: u64 = 0
+    let prop: u64 = 0
+    let rc = LinuxX11.x_get_window_property(
+        dpy, root, atom_active, 0, 2, 0, 0,
+        mut atype, mut afmt, mut nitems, mut after, mut prop,
+    )
+    let win: u64 = 0
+    if rc == 0 && prop != 0 && nitems >= 1 && afmt == 32 {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(prop)
+        win = p.read()
+    }
+    if prop != 0 { let _f = LinuxX11.x_free(prop) }
+    win
+}
+
+priv fn x_get_frame_top_ext(dpy: u64, win: u64, atom_ext: u64) -> i32 needs { LinuxX11, std.Unsafe } {
+    let atype: u64 = 0
+    let afmt: i32 = 0
+    let nitems: u64 = 0
+    let after: u64 = 0
+    let prop: u64 = 0
+    let rc = LinuxX11.x_get_window_property(
+        dpy, win, atom_ext, 0, 4, 0, 0,
+        mut atype, mut afmt, mut nitems, mut after, mut prop,
+    )
+    let top: i32 = 34
+    if rc == 0 && prop != 0 && nitems >= 3 && afmt == 32 {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(prop + 16)
+        let v = p.read().to_i32()
+        if v >= 16 && v <= 96 { top = v }
+    }
+    if prop != 0 { let _f = LinuxX11.x_free(prop) }
+    top
+}
+
+pub fn run_linux_main(
+    demo_mode: bool,
+    style_mode: u32,
+    intensity: f32,
+    list_windows: bool,
+    probe_audio: bool,
+    max_frames: u64,
+) -> u8 needs { LinuxX11, std.Unsafe, std.sys.Stdio } {
+    let wayland = LinuxX11.x_getenv(c"WAYLAND_DISPLAY")
+    let display_env = LinuxX11.x_getenv(c"DISPLAY")
+    let dpy = LinuxX11.x_open_display(0)
+    if dpy == 0 {
+        println_out("BloodVein (Linux/X11 experimental): unable to open X11 DISPLAY.")
+        if wayland != 0 && display_env == 0 {
+            println_out("Detected pure Wayland session. Wayland compositors isolate windows and block cross-app overlays.")
+            println_out("Run inside an X11 session (e.g., XFCE, KDE/X11, GNOME/X11, i3) or use XWayland.")
+        }
+        return 1
+    }
+
+    let scr = LinuxX11.x_default_screen(dpy)
+    let root = LinuxX11.x_root_window(dpy, scr)
+    let atom_active = LinuxX11.x_intern_atom(dpy, c"_NET_ACTIVE_WINDOW", 0)
+    let atom_ext = LinuxX11.x_intern_atom(dpy, c"_NET_FRAME_EXTENTS", 0)
+
+    if list_windows {
+        let aw = x_get_active_window(dpy, root, atom_active)
+        println_out("Linux X11 active window id=$aw (display_w=${LinuxX11.x_display_width(dpy, scr)})")
+        if wayland != 0 {
+            println_out("Note: WAYLAND_DISPLAY is set (XWayland active). Only XWayland windows may be visible.")
+        }
+        let _c = LinuxX11.x_close_display(dpy)
+        return 0
+    }
+
+    // Attempt PulseAudio/PipeWire default monitor capture unless --demo
+    let pa: u64 = 0
+    if !demo_mode {
+        let ss = PaSampleSpec { format: PA_SAMPLE_FLOAT32LE, rate: 48000, channels: 2, pad0: 0, pad1: 0, pad2: 0 }
+        let pa_err: i32 = 0
+        pa = LinuxX11.pa_simple_new(0, c"BloodVein", PA_STREAM_RECORD, 0, c"loopback", ss, 0, 0, mut pa_err)
+    }
+
+    if probe_audio {
+        if pa != 0 {
+            println_out("PulseAudio/PipeWire stream connected (48000 Hz stereo Float32).")
+            LinuxX11.pa_simple_free(pa)
+        } else {
+            println_out("PulseAudio/PipeWire stream unavailable; falling back to resting pulse or --demo.")
+        }
+        let _c = LinuxX11.x_close_display(dpy)
+        return 0
+    }
+
+    // Match 32-bit ARGB TrueColor visual for transparent click-through overlay
+    let vinfo = XVisualInfo {
+        visual: 0, visualid: 0, screen: 0, depth: 0, class: 0, pad0: 0,
+        red_mask: 0, green_mask: 0, blue_mask: 0, colormap_size: 0, bits_per_rgb: 0,
+    }
+    if LinuxX11.x_match_visual_info(dpy, scr, 32, X_TRUE_COLOR, mut vinfo) == 0 {
+        println_out("BloodVein (Linux/X11): no 32-bit ARGB visual found (compositor like picom/Mutter/KWin required).")
+        if pa != 0 { LinuxX11.pa_simple_free(pa) }
+        let _c = LinuxX11.x_close_display(dpy)
+        return 1
+    }
+
+    let cmap = LinuxX11.x_create_colormap(dpy, root, vinfo.visual, 0)
+    let swa = XSetWindowAttributes {
+        background_pixmap: 0, background_pixel: 0, border_pixmap: 0, border_pixel: 0,
+        bit_gravity: 0, win_gravity: 0, backing_store: 0, pad0: 0,
+        backing_planes: 0, backing_pixel: 0, save_under: 0, pad1: 0,
+        event_mask: 0, do_not_propagate_mask: 0, override_redirect: 1, pad2: 0,
+        colormap: cmap, cursor: 0,
+    }
+    let ov_mask = X_CW_BACK_PIXEL | X_CW_BORDER_PIXEL | X_CW_OVERRIDE_REDIRECT | X_CW_COLORMAP
+    let init_w: i32 = 800
+    let init_h: i32 = 42
+    let ov_win = LinuxX11.x_create_window(
+        dpy, root, 0, 0, init_w.to_u32(), init_h.to_u32(), 0, 32,
+        X_INPUT_OUTPUT, vinfo.visual, ov_mask, swa,
+    )
+    // Make overlay 100% click-through via empty XFixes input shape region
+    let empty_rgn = LinuxX11.x_fixes_create_region(dpy, 0, 0)
+    LinuxX11.x_fixes_set_shape_region(dpy, ov_win, X_SHAPE_INPUT, 0, 0, empty_rgn)
+    LinuxX11.x_fixes_destroy_region(dpy, empty_rgn)
+    let gc = LinuxX11.x_create_gc(dpy, ov_win, 0, 0)
+    let _mp = LinuxX11.x_map_window(dpy, ov_win)
+
+    let attr_buf = LinuxX11.x_malloc(256)
+    let pcm_buf = LinuxX11.x_malloc(256 * 2 * 4)
+    let bt = BeatTracker.new(48000)
+    let field = build_title_vein_field(7749, init_w, init_h)
+    let cur_w = init_w
+    let cur_h = init_h
+    let fb = Vec.filled<u32>((cur_w * cur_h).to_u64(), 0u32)
+    let px_c = LinuxX11.x_malloc((cur_w * cur_h * 4).to_u64())
+    let ximg = LinuxX11.x_create_image(dpy, vinfo.visual, 32, X_Z_PIXMAP, 0, px_c, cur_w.to_u32(), cur_h.to_u32(), 32, cur_w * 4)
+
+    let mode_lbl = if demo_mode { "DEMO (128 BPM synth)" } else if pa != 0 { "PulseAudio/PipeWire loopback" } else { "HEARTBEAT IDLE" }
+    println_out("BloodVein Linux/X11 (experimental) active — $mode_lbl | style=${style_name(style_mode)}")
+
+    let t0 = posix_now_sec()
+    let prev = t0
+    let frames: u64 = 0
+    while true {
+        let now = posix_now_sec()
+        let dt = clamp_f32((now - prev).to_f32(), 0.001, 0.06)
+        prev = now
+
+        if !demo_mode && pa != 0 && pcm_buf != 0 {
+            let r_err: i32 = 0
+            if LinuxX11.pa_simple_read(pa, pcm_buf, 256 * 2 * 4, mut r_err) == 0 {
+                for i in 0..256u64 {
+                    let pl: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw(pcm_buf + i * 8)
+                    let pr: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw(pcm_buf + i * 8 + 4)
+                    bt.push_sample((pl.read() + pr.read()) * 0.5)
+                }
+            }
+        }
+        bt.step(dt, now - t0, demo_mode)
+
+        let active = x_get_active_window(dpy, root, atom_active)
+        if active != 0 && active != ov_win && attr_buf != 0 {
+            if LinuxX11.x_get_window_attributes(dpy, active, attr_buf) != 0 {
+                let pw: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(attr_buf + 8)
+                let ww = pw.read()
+                let wx: i32 = 0
+                let wy: i32 = 0
+                let ch: u64 = 0
+                let _tr = LinuxX11.x_translate_coordinates(dpy, active, root, 0, 0, mut wx, mut wy, mut ch)
+                let ext_top = x_get_frame_top_ext(dpy, active, atom_ext)
+                let bar_w = clamp_i32(ww, 180, 4096)
+                let bar_h = clamp_i32(ext_top, 28, 64)
+                let bar_y = max_i32(0, wy - bar_h)
+                if bar_w != cur_w || bar_h != cur_h {
+                    cur_w = bar_w
+                    cur_h = bar_h
+                    field = build_title_vein_field(7749 ^ active.to_u32(), cur_w, cur_h)
+                    fb = Vec.filled<u32>((cur_w * cur_h).to_u64(), 0u32)
+                    if ximg != 0 { let _f = LinuxX11.x_free(ximg) }
+                    if px_c != 0 { LinuxX11.x_free_c(px_c) }
+                    px_c = LinuxX11.x_malloc((cur_w * cur_h * 4).to_u64())
+                    ximg = LinuxX11.x_create_image(dpy, vinfo.visual, 32, X_Z_PIXMAP, 0, px_c, cur_w.to_u32(), cur_h.to_u32(), 32, cur_w * 4)
+                }
+                let _mr = LinuxX11.x_move_resize_window(dpy, ov_win, wx, bar_y, cur_w.to_u32(), cur_h.to_u32())
+                let _rs = LinuxX11.x_raise_window(dpy, ov_win)
+                let bw = clamp_i32(cur_w / 18, 28, 46)
+                let btns = CaptionButtons {
+                    min_x0: cur_w - bw * 3, min_y0: 2, min_x1: cur_w - bw * 2, min_y1: cur_h - 4,
+                    max_x0: cur_w - bw * 2, max_y0: 2, max_x1: cur_w - bw, max_y1: cur_h - 4,
+                    close_x0: cur_w - bw, close_y0: 2, close_x1: cur_w, close_y1: cur_h - 4,
+                    has_min: true, has_max: true, has_close: true,
+                }
+                render_titlebar_frame(field, mut fb.items.slice_mut(0, (cur_w * cur_h).to_u64()), bt.state, btns, style_mode, intensity, true, (now - t0).to_f32())
+                if px_c != 0 && ximg != 0 {
+                    for p in 0..(cur_w * cur_h).to_u64() {
+                        let dst: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(px_c + p * 4)
+                        dst.write(fb[p])
+                    }
+                    let _pi = LinuxX11.x_put_image(dpy, ov_win, gc, ximg, 0, 0, 0, 0, cur_w.to_u32(), cur_h.to_u32())
+                }
+                let _fl = LinuxX11.x_flush(dpy)
+            }
+        }
+
+        frames += 1
+        if max_frames > 0 && frames >= max_frames { break }
+        let _sl = LinuxX11.x_usleep(16000)
+    }
+
+    if ximg != 0 { let _f = LinuxX11.x_free(ximg) }
+    if px_c != 0 { LinuxX11.x_free_c(px_c) }
+    if pcm_buf != 0 { LinuxX11.x_free_c(pcm_buf) }
+    if attr_buf != 0 { LinuxX11.x_free_c(attr_buf) }
+    if pa != 0 { LinuxX11.pa_simple_free(pa) }
+    let _fg = LinuxX11.x_free_gc(dpy, gc)
+    let _dw = LinuxX11.x_destroy_window(dpy, ov_win)
+    let _cd = LinuxX11.x_close_display(dpy)
+    println_out("BloodVein (Linux/X11) exited cleanly after $frames frame(s).")
+    0
+}

@@ -1,0 +1,944 @@
+namespace bloodvein
+
+// ---------------------------------------------------------------------------
+// 100% Pure Blood Universal Windows Title-Bar Overlay Engine (v0.5)
+// Maximum Windows compatibility:
+//   - Tier 1: IUIAutomation (400-btn scan, 130*scale height, 1/2/3 buttons, LTR/RTL)
+//   - Tier 2: Pure Blood BitBlt median-luminance vision (1/2/3 buttons, dark/light, LTR/RTL)
+//   - Tier 3: Flush-aligned DWM CAPTION_BUTTON_BOUNDS / DPI-aware fallback
+//   - Includes real owned dialogs (#32770 / Find & Replace / Properties / detached panels)
+//   - Includes fake-maximized borderless apps (Discord, Spotify, Electron)
+//   - Zero-flicker refresh caching
+// ---------------------------------------------------------------------------
+
+pub const MAX_OVERLAYS: u64 = 16
+pub const OVERLAY_CLASS_NAME: str = "BloodVeinOverlayClass"
+pub const HELPER_CLASS_NAME: str = "BloodVeinHelperClass"
+
+pub const HOTKEY_TOGGLE: i32 = 1
+pub const HOTKEY_STYLE: i32 = 2
+pub const HOTKEY_QUIT: i32 = 3
+
+@derive(Copy)
+pub struct TitleBarGeom {
+    hwnd: u64
+    insert_after: u64
+    want_topmost: bool
+    focused: bool
+    is_rtl: bool
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+    dpi: u32
+    buttons: CaptionButtons
+}
+
+pub fn clamp_bar_to_monitor(
+    frame: Rect,
+    mi_ok: bool,
+    work: Rect,
+) -> (i32, i32, i32) {
+    let bx = if mi_ok && frame.left < work.left && frame.left >= work.left - 20 { work.left } else { frame.left }
+    let by = if mi_ok && frame.top < work.top && frame.top >= work.top - 28 { work.top } else { frame.top }
+    let br = if mi_ok && frame.right > work.right && frame.right <= work.right + 20 { work.right } else { frame.right }
+    (bx, by, max_i32(0, br - bx))
+}
+
+pub fn compute_titlebar_geometry(
+    frame: Rect,
+    wr: Rect,
+    cap_valid: bool,
+    cap_rel: Rect,
+    mon_work_top: i32,
+    is_zoomed: bool,
+    is_rtl: bool,
+    dpi: u32,
+    fallback_cap_h: i32,
+    has_min: bool,
+    has_max: bool,
+    has_close: bool,
+) -> (i32, i32, i32, i32, CaptionButtons) {
+    let fw = frame.right - frame.left
+    let bar_x = frame.left
+    let bar_w = fw
+    let scale = if dpi >= 72 { dpi.to_f32() / 96.0 } else { 1.0 }
+
+    let bar_y = if (is_zoomed || frame.top >= mon_work_top - 28) && frame.top < mon_work_top { mon_work_top } else { frame.top }
+    let min_h = (22.0 * scale).to_i32()
+    let max_h = (32.0 * scale).to_i32()
+    let bar_h = clamp_i32(fallback_cap_h, min_h, max_h)
+
+    let btn_w_std = clamp_i32((42.0 * scale).to_i32(), 30, 88)
+    let raw_bw = cap_rel.right - cap_rel.left
+    let raw_bh = cap_rel.bottom - cap_rel.top
+    let cap_ok = cap_valid
+        && raw_bw >= (60.0 * scale).to_i32()
+        && raw_bw <= (180.0 * scale).to_i32()
+        && raw_bh >= (16.0 * scale).to_i32()
+        && raw_bh <= (42.0 * scale).to_i32()
+
+    let total_bw = if cap_ok {
+        min_i32(raw_bw, bar_w / 2)
+    } else {
+        min_i32(btn_w_std * 3, bar_w / 2)
+    }
+
+    if cap_ok {
+        let dwm_h = (wr.top + cap_rel.bottom) - bar_y
+        if dwm_h >= min_h && dwm_h <= max_h {
+            bar_h = dwm_h
+        }
+    }
+
+    let sc_left = if is_rtl { bar_x } else { bar_x + bar_w - total_bw }
+    let sc_right = if is_rtl { bar_x + total_bw } else { bar_x + bar_w }
+    let loc_l = clamp_i32(sc_left - bar_x, 0, bar_w)
+    let loc_r = clamp_i32(sc_right - bar_x, loc_l, bar_w)
+    let loc_t = 1
+    let loc_b = max_i32(loc_t + 12, bar_h - 2)
+    let span = loc_r - loc_l
+    let bw = if span > 0 { span / 3 } else { 0 }
+
+    let buttons = if is_rtl {
+        CaptionButtons {
+            close_x0: loc_l, close_y0: loc_t, close_x1: loc_l + bw, close_y1: loc_b,
+            max_x0: loc_l + bw, max_y0: loc_t, max_x1: loc_l + bw * 2, max_y1: loc_b,
+            min_x0: loc_l + bw * 2, min_y0: loc_t, min_x1: loc_r, min_y1: loc_b,
+            has_min: has_min && bw >= 12,
+            has_max: has_max && bw >= 12,
+            has_close: has_close && bw >= 12,
+        }
+    } else {
+        CaptionButtons {
+            min_x0: loc_l, min_y0: loc_t, min_x1: loc_l + bw, min_y1: loc_b,
+            max_x0: loc_l + bw, max_y0: loc_t, max_x1: loc_l + bw * 2, max_y1: loc_b,
+            close_x0: loc_l + bw * 2, close_y0: loc_t, close_x1: loc_r, close_y1: loc_b,
+            has_min: has_min && bw >= 12,
+            has_max: has_max && bw >= 12,
+            has_close: has_close && bw >= 12,
+        }
+    }
+
+    (bar_x, bar_y, bar_w, bar_h, buttons)
+}
+
+pub fn apply_uia_buttons(
+    uia: UiaCaptionResult,
+    bar_x: i32,
+    bar_y: i32,
+    bar_w: i32,
+    base_h: i32,
+    dpi: u32,
+) -> (i32, CaptionButtons) {
+    let scale = if dpi >= 72 { dpi.to_f32() / 96.0 } else { 1.0 }
+    let max_bar_h = (64.0 * scale).to_i32()
+    let needed_h = base_h
+    if uia.has_min {
+        let b = uia.min_rc.bottom - bar_y + 4
+        if b > needed_h { needed_h = b }
+    }
+    if uia.has_max {
+        let b = uia.max_rc.bottom - bar_y + 4
+        if b > needed_h { needed_h = b }
+    }
+    if uia.has_close {
+        let b = uia.close_rc.bottom - bar_y + 4
+        if b > needed_h { needed_h = b }
+    }
+    let bar_h = clamp_i32(needed_h, base_h, max_bar_h)
+
+    let btns = CaptionButtons {
+        min_x0: clamp_i32(uia.min_rc.left - bar_x, 0, bar_w),
+        min_y0: clamp_i32(uia.min_rc.top - bar_y, 0, bar_h),
+        min_x1: clamp_i32(uia.min_rc.right - bar_x, 0, bar_w),
+        min_y1: clamp_i32(uia.min_rc.bottom - bar_y, 0, bar_h),
+        max_x0: clamp_i32(uia.max_rc.left - bar_x, 0, bar_w),
+        max_y0: clamp_i32(uia.max_rc.top - bar_y, 0, bar_h),
+        max_x1: clamp_i32(uia.max_rc.right - bar_x, 0, bar_w),
+        max_y1: clamp_i32(uia.max_rc.bottom - bar_y, 0, bar_h),
+        close_x0: clamp_i32(uia.close_rc.left - bar_x, 0, bar_w),
+        close_y0: clamp_i32(uia.close_rc.top - bar_y, 0, bar_h),
+        close_x1: clamp_i32(uia.close_rc.right - bar_x, 0, bar_w),
+        close_y1: clamp_i32(uia.close_rc.bottom - bar_y, 0, bar_h),
+        has_min: uia.has_min,
+        has_max: uia.has_max,
+        has_close: uia.has_close,
+    }
+    (bar_h, btns)
+}
+
+pub struct OverlaySlot {
+    active: bool
+    target_hwnd: u64
+    overlay_hwnd: u64
+    hdc_mem: u64
+    hbm: u64
+    old_obj: u64
+    ppv_bits: u64
+    buf_w: i32
+    buf_h: i32
+    fb: Vec<u32>
+    field: Option<TitleVeinField>
+    field_seed: u32
+    field_w: i32
+    field_h: i32
+    det_cache: UiaCaptionResult
+    det_x: i32
+    det_y: i32
+    det_w: i32
+    det_tick: u64
+    det_from_vision: bool
+    last_seen_tick: u64
+    is_topmost: bool
+    shown: bool
+}
+
+pub fn OverlaySlot.empty() -> OverlaySlot {
+    OverlaySlot {
+        active: false,
+        target_hwnd: 0,
+        overlay_hwnd: 0,
+        hdc_mem: 0,
+        hbm: 0,
+        old_obj: 0,
+        ppv_bits: 0,
+        buf_w: 0,
+        buf_h: 0,
+        fb: [],
+        field: .None,
+        field_seed: 0,
+        field_w: 0,
+        field_h: 0,
+        det_cache: UiaCaptionResult.none(),
+        det_x: -99999,
+        det_y: -99999,
+        det_w: 0,
+        det_tick: 0,
+        det_from_vision: false,
+        last_seen_tick: 0,
+        is_topmost: false,
+        shown: false,
+    }
+}
+
+priv fn OverlaySlot.free_dib(mut slot: OverlaySlot) needs { Win32 } {
+    if slot.hdc_mem != 0 {
+        if slot.old_obj != 0 {
+            let _o = Win32.select_object(slot.hdc_mem, slot.old_obj)
+            slot.old_obj = 0
+        }
+        if slot.hbm != 0 {
+            let _d = Win32.delete_object(slot.hbm)
+            slot.hbm = 0
+        }
+        let _dc = Win32.delete_dc(slot.hdc_mem)
+        slot.hdc_mem = 0
+    }
+    slot.ppv_bits = 0
+    slot.buf_w = 0
+    slot.buf_h = 0
+}
+
+priv fn OverlaySlot.ensure_dib(mut slot: OverlaySlot, w: i32, h: i32) -> bool needs { Win32 } {
+    if slot.buf_w == w && slot.buf_h == h && slot.hdc_mem != 0 && slot.ppv_bits != 0 {
+        return true
+    }
+    slot.free_dib()
+    if w <= 0 || h <= 0 { return false }
+
+    let hdc_screen = Win32.get_dc(0)
+    if hdc_screen == 0 { return false }
+    let hdc_mem = Win32.create_compatible_dc(hdc_screen)
+    if hdc_mem == 0 {
+        let _r = Win32.release_dc(0, hdc_screen)
+        return false
+    }
+
+    let bmi = BitmapInfo {
+        header: BitmapInfoHeader {
+            bi_size: 40,
+            bi_width: w,
+            bi_height: 0 - h,
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: BI_RGB,
+            bi_size_image: 0,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        },
+        rgb_quad: 0,
+    }
+
+    let ppv: u64 = 0
+    let hbm = Win32.create_dib_section(hdc_screen, bmi, DIB_RGB_COLORS, mut ppv, 0, 0)
+    let _r = Win32.release_dc(0, hdc_screen)
+
+    if hbm == 0 || ppv == 0 {
+        if hbm != 0 { let _d = Win32.delete_object(hbm) }
+        let _dc = Win32.delete_dc(hdc_mem)
+        return false
+    }
+
+    let old_obj = Win32.select_object(hdc_mem, hbm)
+    slot.hdc_mem = hdc_mem
+    slot.hbm = hbm
+    slot.old_obj = old_obj
+    slot.ppv_bits = ppv
+    slot.buf_w = w
+    slot.buf_h = h
+    let total = (w * h).to_u64()
+    if slot.fb.len() != total {
+        slot.fb = Vec.filled<u32>(total, 0u32)
+    }
+    true
+}
+
+priv fn OverlaySlot.destroy(mut slot: OverlaySlot) needs { Win32 } {
+    slot.free_dib()
+    if slot.overlay_hwnd != 0 {
+        let _d = Win32.destroy_window(slot.overlay_hwnd)
+        slot.overlay_hwnd = 0
+    }
+    slot.active = false
+    slot.target_hwnd = 0
+    slot.field = .None
+    slot.det_cache = UiaCaptionResult.none()
+    slot.is_topmost = false
+    slot.shown = false
+}
+
+priv fn is_ignored_window_class(cls: str) -> bool {
+    cls == "Progman"
+        || cls == "WorkerW"
+        || cls == "Shell_TrayWnd"
+        || cls == "Shell_SecondaryTrayWnd"
+        || cls == "Windows.UI.Core.CoreWindow"
+        || cls == "MultitaskingViewFrame"
+        || cls == "TopLevelWindowForOverflowXamlIsland"
+        || cls == "SystemTray_Main"
+        || cls == "NotifyIconOverflowWindow"
+        || cls == "Windows.UI.Input.InputSite.WindowClass"
+        || cls == "Xaml_WindowedPopupClass"
+        || cls == "ForegroundStaging"
+        || cls == "EdgeUiInputTopWndClass"
+        || cls == "NativeHWNDHost"
+        || cls == "ThumbnailDeviceHelperWnd"
+        || cls == "IME"
+        || cls == "MSCTFIME UI"
+        || cls == "#32768"
+        || cls == "tooltips_class32"
+        || cls == "Wnd_StartFeed"
+        || cls == OVERLAY_CLASS_NAME
+        || cls == HELPER_CLASS_NAME
+}
+
+pub fn get_window_class_str(hwnd: u64) -> str needs { Win32 } {
+    let buf = Vec.filled<u16>(128, 0u16)
+    let len = Win32.get_class_name_w(hwnd, mut buf.items.slice_mut(0, 128), 128)
+    utf16_buf_to_str(buf.view_of(), len)
+}
+
+pub fn get_window_title_str(hwnd: u64) -> str needs { Win32 } {
+    let buf = Vec.filled<u16>(256, 0u16)
+    let len = Win32.get_window_text_w(hwnd, mut buf.items.slice_mut(0, 256), 256)
+    utf16_buf_to_str(buf.view_of(), len)
+}
+
+pub fn current_process_id(helper_hwnd: u64) -> u32 needs { Win32 } {
+    let pid: u32 = 0
+    let _t = Win32.get_window_thread_process_id(helper_hwnd, mut pid)
+    pid
+}
+
+pub struct OverlayManager {
+    h_inst: u64
+    overlay_class_ptr: u64
+    helper_class_ptr: u64
+    helper_hwnd: u64
+    my_pid: u32
+    tray_icon_h: u64
+    tray_data_ptr: u64
+    tray_active: bool
+    uia: UiaLocator
+    slots: Vec<OverlaySlot>
+    bordered_hwnd: u64
+    last_border_color: u32
+    tick: u64
+}
+
+priv fn make_blood_drop_icon() -> u64 needs { Win32 } {
+    let size: i32 = 24
+    let hdc_s = Win32.get_dc(0)
+    if hdc_s == 0 { return 0 }
+    let bmi = BitmapInfo {
+        header: BitmapInfoHeader {
+            bi_size: 40,
+            bi_width: size,
+            bi_height: 0 - size,
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: BI_RGB,
+            bi_size_image: 0,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        },
+        rgb_quad: 0,
+    }
+    let ppv: u64 = 0
+    let hbm_color = Win32.create_dib_section(hdc_s, bmi, DIB_RGB_COLORS, mut ppv, 0, 0)
+    let ppv_mask: u64 = 0
+    let hbm_mask = Win32.create_dib_section(hdc_s, bmi, DIB_RGB_COLORS, mut ppv_mask, 0, 0)
+    let _r = Win32.release_dc(0, hdc_s)
+    if hbm_color == 0 || ppv == 0 || hbm_mask == 0 {
+        if hbm_color != 0 { let _d = Win32.delete_object(hbm_color) }
+        if hbm_mask != 0 { let _d = Win32.delete_object(hbm_mask) }
+        return 0
+    }
+
+    let px_buf = Vec.filled<u32>((size * size).to_u64(), 0u32)
+    for y in 0..size {
+        for x in 0..size {
+            let u = (x.to_f32() + 0.5) / size.to_f32() * 2.0 - 1.0
+            let v = (y.to_f32() + 0.5) / size.to_f32() * 2.0 - 1.0
+            let width_v = clamp_f32(0.18 + (v + 0.72) * 0.52, 0.02, 0.72)
+            let d = if v < -0.78 { 2.0 } else if v < 0.25 {
+                (u / width_v).abs() - 1.0
+            } else {
+                let cx = u / 0.68
+                let cy = (v - 0.24) / 0.66
+                (cx * cx + cy * cy).sqrt() - 1.0
+            }
+            if d < 0.08 {
+                let a = smoothstep_f32(0.08, -0.14, d)
+                let nz = clamp_f32(1.0 - (u * u + (v - 0.2) * (v - 0.2)), 0.0, 1.0)
+                let glint = (0.0 - ((u + 0.22) * (u + 0.22) + (v - 0.08) * (v - 0.08)) * 18.0).exp()
+                let r = clamp_f32(0.45 + 0.52 * nz + glint * 0.9, 0.0, 1.0)
+                let g = clamp_f32(0.02 + glint * 0.75, 0.0, 1.0)
+                let b = clamp_f32(0.05 + glint * 0.75, 0.0, 1.0)
+                px_buf[(y * size + x).to_u64()] = pack_premul_bgra(r, g, b, a)
+            }
+        }
+    }
+    Win32.copy_mem(ppv, px_buf.view_of(), (size * size * 4).to_u64())
+
+    let info = IconInfo {
+        f_icon: 1,
+        x_hotspot: 0,
+        y_hotspot: 0,
+        pad0: 0,
+        hbm_mask: hbm_mask,
+        hbm_color: hbm_color,
+    }
+    let hicon = Win32.create_icon_indirect(info)
+    let _d1 = Win32.delete_object(hbm_color)
+    let _d2 = Win32.delete_object(hbm_mask)
+    hicon
+}
+
+pub fn OverlayManager.new(enable_tray: bool) -> OverlayManager needs { Win32, std.Unsafe } {
+    let _dpi = Win32.set_process_dpi_awareness_context(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    let _com = Win32.co_initialize_ex(0, COINIT_MULTITHREADED)
+    let h_inst = Win32.get_module_handle_w(.None)
+    let user32_name = alloc_utf16_ascii("user32.dll")
+    let h_user32 = Win32.get_module_handle_w(.Some(std.ffi.Ptr.from_raw(user32_name)))
+    heap_free_ptr(user32_name)
+    let def_proc = Win32.get_proc_address(h_user32, c"DefWindowProcW")
+
+    let ov_cls = alloc_utf16_ascii(OVERLAY_CLASS_NAME)
+    let hp_cls = alloc_utf16_ascii(HELPER_CLASS_NAME)
+
+    let wc_ov = WndClassExW {
+        cb_size: 80, style: 0, lpfn_wnd_proc: def_proc,
+        cb_cls_extra: 0, cb_wnd_extra: 0, h_instance: h_inst,
+        h_icon: 0, h_cursor: 0, hbr_background: 0,
+        lpsz_menu_name: 0, lpsz_class_name: ov_cls, h_icon_sm: 0,
+    }
+    let _r1 = Win32.register_class_ex_w(wc_ov)
+
+    let wc_hp = WndClassExW {
+        cb_size: 80, style: 0, lpfn_wnd_proc: def_proc,
+        cb_cls_extra: 0, cb_wnd_extra: 0, h_instance: h_inst,
+        h_icon: 0, h_cursor: 0, hbr_background: 0,
+        lpsz_menu_name: 0, lpsz_class_name: hp_cls, h_icon_sm: 0,
+    }
+    let _r2 = Win32.register_class_ex_w(wc_hp)
+
+    let helper_hwnd = Win32.create_window_ex_w(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        hp_cls, 0, WS_POPUP, 0, 0, 1, 1, 0, 0, h_inst, 0,
+    )
+    let my_pid = if helper_hwnd != 0 { current_process_id(helper_hwnd) } else { 0 }
+
+    if helper_hwnd != 0 {
+        let _h1 = Win32.register_hot_key(helper_hwnd, HOTKEY_TOGGLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x42)
+        let _h2 = Win32.register_hot_key(helper_hwnd, HOTKEY_STYLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x56)
+        let _h3 = Win32.register_hot_key(helper_hwnd, HOTKEY_QUIT, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x51)
+    }
+
+    let tray_icon_h: u64 = 0
+    let tray_data_ptr: u64 = 0
+    let tray_active = false
+    if enable_tray && helper_hwnd != 0 {
+        tray_icon_h = make_blood_drop_icon()
+        if tray_icon_h != 0 {
+            tray_data_ptr = heap_alloc_zero(976)
+            if tray_data_ptr != 0 {
+                write_mem_u32(tray_data_ptr, 0, 976)
+                write_mem_u64(tray_data_ptr, 8, helper_hwnd)
+                write_mem_u32(tray_data_ptr, 16, 1)
+                write_mem_u32(tray_data_ptr, 20, NIF_MESSAGE | NIF_ICON | NIF_TIP)
+                write_mem_u32(tray_data_ptr, 24, WM_APP_TRAY)
+                write_mem_u64(tray_data_ptr, 32, tray_icon_h)
+                write_utf16_ascii_fixed(tray_data_ptr, 40, "BloodVein (Ctrl+Alt+B toggle, V style, Q quit)", 128)
+                tray_active = Win32.shell_notify_icon_w(NIM_ADD, tray_data_ptr) != 0
+            }
+        }
+    }
+
+    let slots: Vec<OverlaySlot> = []
+    for _i in 0..MAX_OVERLAYS {
+        slots.push(OverlaySlot.empty())
+    }
+
+    OverlayManager {
+        h_inst: h_inst,
+        overlay_class_ptr: ov_cls,
+        helper_class_ptr: hp_cls,
+        helper_hwnd: helper_hwnd,
+        my_pid: my_pid,
+        tray_icon_h: tray_icon_h,
+        tray_data_ptr: tray_data_ptr,
+        tray_active: tray_active,
+        uia: UiaLocator.new(),
+        slots: slots,
+        bordered_hwnd: 0,
+        last_border_color: DWMWA_COLOR_DEFAULT,
+        tick: 0,
+    }
+}
+
+pub fn OverlayManager.restore_border(mut mgr: OverlayManager) needs { Win32 } {
+    if mgr.bordered_hwnd != 0 {
+        if Win32.is_window(mgr.bordered_hwnd) != 0 {
+            let def_col = DWMWA_COLOR_DEFAULT
+            let _hr = Win32.dwm_set_window_attribute_u32(mgr.bordered_hwnd, DWMWA_BORDER_COLOR, mut def_col, 4)
+        }
+        mgr.bordered_hwnd = 0
+        mgr.last_border_color = DWMWA_COLOR_DEFAULT
+    }
+}
+
+pub fn OverlayManager.hide_all(mut mgr: OverlayManager) needs { Win32 } {
+    mgr.restore_border()
+    for i in 0..mgr.slots.len() {
+        if mgr.slots[i].active && mgr.slots[i].shown && mgr.slots[i].overlay_hwnd != 0 {
+            let _s = Win32.show_window(mgr.slots[i].overlay_hwnd, SW_HIDE)
+            mgr.slots[i].shown = false
+        }
+    }
+}
+
+pub fn OverlayManager.destroy(mut mgr: OverlayManager) needs { Win32, std.Unsafe } {
+    mgr.restore_border()
+    for i in 0..mgr.slots.len() {
+        if mgr.slots[i].active {
+            mgr.slots[i].destroy()
+        }
+    }
+    mgr.uia.destroy()
+    if mgr.tray_active && mgr.tray_data_ptr != 0 {
+        let _r = Win32.shell_notify_icon_w(NIM_DELETE, mgr.tray_data_ptr)
+        mgr.tray_active = false
+    }
+    if mgr.tray_data_ptr != 0 {
+        heap_free_ptr(mgr.tray_data_ptr)
+        mgr.tray_data_ptr = 0
+    }
+    if mgr.tray_icon_h != 0 {
+        let _d = Win32.destroy_icon(mgr.tray_icon_h)
+        mgr.tray_icon_h = 0
+    }
+    if mgr.helper_hwnd != 0 {
+        let _u1 = Win32.unregister_hot_key(mgr.helper_hwnd, HOTKEY_TOGGLE)
+        let _u2 = Win32.unregister_hot_key(mgr.helper_hwnd, HOTKEY_STYLE)
+        let _u3 = Win32.unregister_hot_key(mgr.helper_hwnd, HOTKEY_QUIT)
+        let _d = Win32.destroy_window(mgr.helper_hwnd)
+        mgr.helper_hwnd = 0
+    }
+    if mgr.overlay_class_ptr != 0 {
+        let _u = Win32.unregister_class_w(mgr.overlay_class_ptr, mgr.h_inst)
+        heap_free_ptr(mgr.overlay_class_ptr)
+        mgr.overlay_class_ptr = 0
+    }
+    if mgr.helper_class_ptr != 0 {
+        let _u = Win32.unregister_class_w(mgr.helper_class_ptr, mgr.h_inst)
+        heap_free_ptr(mgr.helper_class_ptr)
+        mgr.helper_class_ptr = 0
+    }
+}
+
+priv fn OverlayManager.is_our_overlay(mgr: OverlayManager, hwnd: u64) -> bool {
+    if hwnd == mgr.helper_hwnd { return true }
+    for i in 0..mgr.slots.len() {
+        if mgr.slots[i].active && mgr.slots[i].overlay_hwnd == hwnd {
+            return true
+        }
+    }
+    false
+}
+
+priv fn OverlayManager.find_or_alloc_slot(mut mgr: OverlayManager, target: u64) -> Option<u64> needs { Win32 } {
+    for i in 0..mgr.slots.len() {
+        if mgr.slots[i].active && mgr.slots[i].target_hwnd == target {
+            return .Some(i)
+        }
+    }
+    let pick: Option<u64> = .None
+    for i in 0..mgr.slots.len() {
+        if !mgr.slots[i].active {
+            pick = .Some(i)
+            break
+        }
+    }
+    let idx = match pick {
+        .Some(v) => v,
+        .None => {
+            let old_i: u64 = 0
+            let old_t = mgr.slots[0].last_seen_tick
+            for i in 1..mgr.slots.len() {
+                if mgr.slots[i].last_seen_tick < old_t {
+                    old_t = mgr.slots[i].last_seen_tick
+                    old_i = i
+                }
+            }
+            mgr.slots[old_i].destroy()
+            old_i
+        },
+    }
+    let ov_hwnd = Win32.create_window_ex_w(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        mgr.overlay_class_ptr,
+        0, WS_POPUP, 0, 0, 1, 1, 0, 0, mgr.h_inst, 0,
+    )
+    if ov_hwnd == 0 { return .None }
+    mgr.slots[idx].active = true
+    mgr.slots[idx].target_hwnd = target
+    mgr.slots[idx].overlay_hwnd = ov_hwnd
+    mgr.slots[idx].det_cache = UiaCaptionResult.none()
+    mgr.slots[idx].det_x = -99999
+    mgr.slots[idx].det_y = -99999
+    mgr.slots[idx].det_w = 0
+    mgr.slots[idx].det_tick = 0
+    mgr.slots[idx].det_from_vision = false
+    mgr.slots[idx].is_topmost = false
+    mgr.slots[idx].shown = false
+    .Some(idx)
+}
+
+priv fn is_foreground_shell_popup(fg: u64) -> bool needs { Win32 } {
+    if fg == 0 { return false }
+    let cls = get_window_class_str(fg)
+    cls == "Shell_TrayWnd"
+        || cls == "Shell_SecondaryTrayWnd"
+        || cls == "Windows.UI.Core.CoreWindow"
+        || cls == "MultitaskingViewFrame"
+        || cls == "TopLevelWindowForOverflowXamlIsland"
+        || cls == "NotifyIconOverflowWindow"
+        || cls == "Xaml_WindowedPopupClass"
+        || cls == "#32768"
+}
+
+priv fn rect_covered_by(bx: i32, by: i32, bw: i32, bh: i32, occ: Rect) -> bool {
+    bx >= occ.left && by >= occ.top && (bx + bw) <= occ.right && (by + bh) <= occ.bottom
+}
+
+pub fn OverlayManager.collect_targets(mgr: OverlayManager, focus_only: bool, max_count: u64) -> Vec<TitleBarGeom> needs { Win32 } {
+    let out: Vec<TitleBarGeom> = []
+    let fg = Win32.get_foreground_window()
+    let fg_is_shell = is_foreground_shell_popup(fg)
+    let hwnd = Win32.get_top_window(0)
+    let prev_real_hwnd: u64 = 0
+    let guard: u32 = 0
+    let occluders: Vec<Rect> = []
+
+    while hwnd != 0 && guard < 4096 && out.len() < max_count {
+        guard += 1
+        if !mgr.is_our_overlay(hwnd) && Win32.is_window_visible(hwnd) != 0 && Win32.is_iconic(hwnd) == 0 {
+            let pid: u32 = 0
+            let _t = Win32.get_window_thread_process_id(hwnd, mut pid)
+            let is_mine = mgr.my_pid != 0 && pid == mgr.my_pid
+            let style = Win32.get_window_long_w(hwnd, GWL_STYLE)
+            let ex_style = Win32.get_window_long_w(hwnd, GWL_EXSTYLE)
+            let is_child = (style & WS_CHILD) != 0
+            let has_std_box = (style & WS_CAPTION) == WS_CAPTION
+            let is_tool = (ex_style & WS_EX_TOOLWINDOW) != 0 && (ex_style & WS_EX_APPWINDOW) == 0 && !has_std_box
+            let is_noact = (ex_style & WS_EX_NOACTIVATE) != 0 && (ex_style & WS_EX_APPWINDOW) == 0
+            let owner = Win32.get_window(hwnd, GW_OWNER)
+            // Keep real owned dialogs (Find/Replace, Properties, Open/Save #32770 with WS_CAPTION!)
+            let is_owned_popup = owner != 0 && !has_std_box && (ex_style & WS_EX_APPWINDOW) == 0
+            let is_focused = hwnd == fg
+            let is_zoom = Win32.is_zoomed(hwnd) != 0
+            let is_tm = (ex_style & WS_EX_TOPMOST) != 0
+
+            let cloaked: u32 = 0
+            let _hc = Win32.dwm_get_window_attribute_u32(hwnd, DWMWA_CLOAKED, mut cloaked, 4)
+
+            if !is_mine && !is_child && !is_tool && !is_noact && !is_owned_popup && cloaked == 0 {
+                let cls = get_window_class_str(hwnd)
+                if !is_ignored_window_class(cls) {
+                    let wr = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+                    let _gr = Win32.get_window_rect(hwnd, mut wr)
+                    let frame = wr
+                    let hr_f = Win32.dwm_get_window_attribute_rect(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, mut frame, 16)
+                    if hr_f < 0 { frame = wr }
+                    let fw = frame.right - frame.left
+                    let fh = frame.bottom - frame.top
+
+                    if fw >= 160 && fh >= 64 {
+                        let hmon = Win32.monitor_from_window(hwnd, MONITOR_DEFAULTTONEAREST)
+                        let mi = MonitorInfo {
+                            cb_size: 40,
+                            rc_monitor: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+                            rc_work: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+                            dw_flags: 0,
+                        }
+                        let mi_ok = hmon != 0 && Win32.get_monitor_info_w(hmon, mut mi) != 0
+
+                        let exact_mon = mi_ok
+                            && frame.left == mi.rc_monitor.left
+                            && frame.top == mi.rc_monitor.top
+                            && frame.right == mi.rc_monitor.right
+                            && frame.bottom == mi.rc_monitor.bottom
+                        let is_fullscreen = !is_zoom && !has_std_box && exact_mon
+
+                        if !is_fullscreen {
+                            if !focus_only || is_focused {
+                                let dpi = Win32.get_dpi_for_window(hwnd)
+                                let eff_dpi = if dpi >= 72 { dpi } else { 96 }
+                                let cap_rel = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+                                let hr_cap = Win32.dwm_get_window_attribute_rect(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, mut cap_rel, 16)
+                                let cap_valid = hr_cap >= 0
+
+                                let cy_cap = Win32.get_system_metrics_for_dpi(SM_CYCAPTION, eff_dpi)
+                                let is_uwp = cls == "ApplicationFrameWindow"
+                                let has_min = if has_std_box && !is_uwp { (style & WS_MINIMIZEBOX) != 0 } else { true }
+                                let has_max = if has_std_box && !is_uwp { (style & WS_MAXIMIZEBOX) != 0 } else { true }
+                                let has_close = true
+                                let is_rtl = (ex_style & WS_EX_LAYOUTRTL) != 0
+                                let work_top = if mi_ok { mi.rc_work.top } else { 0 }
+
+                                let (c_left, c_top, c_w) = clamp_bar_to_monitor(frame, mi_ok, mi.rc_work)
+                                let clamped_fr = Rect { left: c_left, top: c_top, right: c_left + c_w, bottom: frame.bottom }
+
+                                let title = get_window_title_str(hwnd)
+                                let looks_like_app = has_std_box || is_uwp || cap_valid || !title.is_empty()
+                                if looks_like_app {
+                                    let (bx, by, bw, bh, btns) = compute_titlebar_geometry(
+                                        clamped_fr, wr, cap_valid, cap_rel, work_top,
+                                        is_zoom, is_rtl, eff_dpi, cy_cap,
+                                        has_min, has_max, has_close,
+                                    )
+                                    if bw >= 120 && bh >= 18 {
+                                        let occluded = false
+                                        for oi in 0..occluders.len() {
+                                            if rect_covered_by(bx, by, bw, bh, occluders[oi]) {
+                                                occluded = true
+                                                break
+                                            }
+                                        }
+                                        if !occluded {
+                                            let want_top = (is_focused && !fg_is_shell) || is_tm
+                                            let ins = if want_top {
+                                                HWND_TOPMOST
+                                            } else if prev_real_hwnd != 0 {
+                                                prev_real_hwnd
+                                            } else {
+                                                HWND_TOP
+                                            }
+                                            out.push(TitleBarGeom {
+                                                hwnd: hwnd,
+                                                insert_after: ins,
+                                                want_topmost: want_top,
+                                                focused: is_focused,
+                                                is_rtl: is_rtl,
+                                                x: bx,
+                                                y: by,
+                                                w: bw,
+                                                h: bh,
+                                                dpi: eff_dpi,
+                                                buttons: btns,
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                            if !is_tm {
+                                prev_real_hwnd = hwnd
+                            }
+                            occluders.push(frame)
+                        }
+                    }
+                }
+            }
+        }
+        hwnd = Win32.get_window(hwnd, GW_HWNDNEXT)
+    }
+    out
+}
+
+pub fn OverlayManager.update_frame(
+    mut mgr: OverlayManager,
+    audio: AudioState,
+    style_mode: u32,
+    intensity: f32,
+    focus_only: bool,
+    enable_border_pulse: bool,
+    time_sec: f32,
+) needs { Win32, std.Unsafe } {
+    mgr.tick += 1
+    let cur_tick = mgr.tick
+    let targets = mgr.collect_targets(focus_only, MAX_OVERLAYS)
+    let active_fg: u64 = 0
+
+    for ti in 0..targets.len() {
+        let g = targets[ti]
+        if g.focused { active_fg = g.hwnd }
+        let .Some(si) = mgr.find_or_alloc_slot(g.hwnd) else { continue }
+        mgr.slots[si].last_seen_tick = cur_tick
+
+        let moved_or_resized = mgr.slots[si].det_x != g.x
+            || mgr.slots[si].det_y != g.y
+            || mgr.slots[si].det_w != g.w
+        let stale = cur_tick - mgr.slots[si].det_tick >= 240
+        let retry_vision = g.focused && !mgr.slots[si].det_cache.valid && (cur_tick - mgr.slots[si].det_tick >= 45)
+
+        if moved_or_resized || stale || retry_vision || mgr.slots[si].det_tick == 0 {
+            let fr = Rect { left: g.x, top: g.y, right: g.x + g.w, bottom: g.y + 400 }
+            let det = mgr.uia.query_caption_buttons(g.hwnd, fr, g.dpi, g.is_rtl)
+            let used_vis = false
+            // Tier 2 vision probe (only hides overlay when no valid cached detection exists!)
+            if !det.valid && g.focused && (!mgr.slots[si].det_cache.valid || moved_or_resized) {
+                let was_shown = mgr.slots[si].shown
+                if was_shown {
+                    let _h = Win32.show_window(mgr.slots[si].overlay_hwnd, SW_HIDE)
+                }
+                det = probe_caption_buttons_vision(g.x, g.y, g.w, g.dpi, g.is_rtl)
+                used_vis = det.valid
+                if was_shown {
+                    let _s = Win32.show_window(mgr.slots[si].overlay_hwnd, SW_SHOWNOACTIVATE)
+                }
+            }
+            if det.valid || !mgr.slots[si].det_cache.valid || moved_or_resized {
+                mgr.slots[si].det_cache = det
+                mgr.slots[si].det_from_vision = used_vis
+            }
+            mgr.slots[si].det_x = g.x
+            mgr.slots[si].det_y = g.y
+            mgr.slots[si].det_w = g.w
+            mgr.slots[si].det_tick = cur_tick
+        }
+
+        let eff_h = g.h
+        let eff_btns = g.buttons
+        if mgr.slots[si].det_cache.valid {
+            let (uh, ub) = apply_uia_buttons(mgr.slots[si].det_cache, g.x, g.y, g.w, g.h, g.dpi)
+            eff_h = uh
+            eff_btns = ub
+        }
+
+        if !mgr.slots[si].ensure_dib(g.w, eff_h) { continue }
+
+        let seed = (g.hwnd & 0xFFFFFFFF).to_u32()
+        let need_rebuild = mgr.slots[si].field_w != g.w
+            || mgr.slots[si].field_h != eff_h
+            || mgr.slots[si].field_seed != seed
+            || mgr.slots[si].field.is_none()
+        if need_rebuild {
+            mgr.slots[si].field = .Some(build_title_vein_field(seed, g.w, eff_h))
+            mgr.slots[si].field_seed = seed
+            mgr.slots[si].field_w = g.w
+            mgr.slots[si].field_h = eff_h
+        }
+
+        if mgr.slots[si].field is .Some(ref_field) {
+            render_titlebar_frame(
+                ref_field,
+                mut mgr.slots[si].fb.items.slice_mut(0, (g.w * eff_h).to_u64()),
+                audio,
+                eff_btns,
+                style_mode,
+                intensity,
+                g.focused,
+                time_sec,
+            )
+        }
+
+        let n_bytes = (g.w * eff_h * 4).to_u64()
+        Win32.copy_mem(mgr.slots[si].ppv_bits, mgr.slots[si].fb.view_of(), n_bytes)
+
+        let pt_dst = Point { x: g.x, y: g.y }
+        let sz = Size { cx: g.w, cy: eff_h }
+        let pt_src = Point { x: 0, y: 0 }
+        let blend = BlendFunction {
+            blend_op: AC_SRC_OVER,
+            blend_flags: 0,
+            source_constant_alpha: 255,
+            alpha_format: AC_SRC_ALPHA,
+        }
+        let _u = Win32.update_layered_window(
+            mgr.slots[si].overlay_hwnd,
+            0, pt_dst, sz, mgr.slots[si].hdc_mem, pt_src, 0, blend, ULW_ALPHA,
+        )
+
+        let base_flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOMOVE
+            | (if !mgr.slots[si].shown { SWP_SHOWWINDOW } else { 0 })
+
+        if mgr.slots[si].is_topmost && !g.want_topmost {
+            let _d = Win32.set_window_pos(mgr.slots[si].overlay_hwnd, HWND_NOTOPMOST, g.x, g.y, g.w, eff_h, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOMOVE)
+            mgr.slots[si].is_topmost = false
+        }
+        let _sp = Win32.set_window_pos(mgr.slots[si].overlay_hwnd, g.insert_after, g.x, g.y, g.w, eff_h, base_flags)
+        mgr.slots[si].is_topmost = g.want_topmost
+        mgr.slots[si].shown = true
+    }
+
+    for i in 0..mgr.slots.len() {
+        if mgr.slots[i].active && mgr.slots[i].last_seen_tick != cur_tick {
+            if Win32.is_window(mgr.slots[i].target_hwnd) == 0 {
+                mgr.slots[i].destroy()
+            } else if mgr.slots[i].shown {
+                let _h = Win32.show_window(mgr.slots[i].overlay_hwnd, SW_HIDE)
+                mgr.slots[i].shown = false
+                mgr.slots[i].is_topmost = false
+            }
+        }
+    }
+
+    if enable_border_pulse && active_fg != 0 {
+        if mgr.bordered_hwnd != active_fg {
+            mgr.restore_border()
+            mgr.bordered_hwnd = active_fg
+        }
+        let pulse = if audio.signal_present {
+            clamp_f32((audio.bass * 0.85 + audio.bass_hit * 0.65) * intensity, 0.0, 1.0)
+        } else {
+            clamp_f32(audio.heartbeat * 0.45 * intensity, 0.0, 0.6)
+        }
+        let r = clamp_f32(70.0 + pulse * 185.0, 0.0, 255.0).to_u32()
+        let g = clamp_f32(6.0 + pulse * 16.0, 0.0, 255.0).to_u32()
+        let b = clamp_f32(14.0 + pulse * 24.0, 0.0, 255.0).to_u32()
+        let col = (b << 16) | (g << 8) | r
+        if col != mgr.last_border_color {
+            let set_col = col
+            let _hr = Win32.dwm_set_window_attribute_u32(active_fg, DWMWA_BORDER_COLOR, mut set_col, 4)
+            mgr.last_border_color = col
+        }
+    } else if mgr.bordered_hwnd != 0 {
+        mgr.restore_border()
+    }
+}

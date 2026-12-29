@@ -1,0 +1,182 @@
+namespace bloodvein
+
+// ---------------------------------------------------------------------------
+// Comprehensive Pure Blood Unit Tests for BloodVein v0.5
+// ---------------------------------------------------------------------------
+
+priv fn make_sine_wave(freq_hz: f32, sample_rate: u32) -> Vec<f32> {
+    let out = Vec.filled<f32>(FFT_N, 0.0f32)
+    let pi2: f32 = 6.28318530718
+    let sr = sample_rate.to_f32()
+    for i in 0..FFT_N {
+        out[i] = (pi2 * freq_hz * i.to_f32() / sr).sin()
+    }
+    out
+}
+
+test "fft isolates bass low_mid mid and treble bands cleanly" {
+    let fft = build_fft()
+    let sr: u32 = 48000
+
+    let s_bass = make_sine_wave(90.0, sr)
+    fft.compute(s_bass.view_of())
+    let b1 = fft.band_energy(sr, 30.0, 145.0)
+    let l1 = fft.band_energy(sr, 145.0, 680.0)
+    let m1 = fft.band_energy(sr, 680.0, 2650.0)
+    let t1 = fft.band_energy(sr, 2650.0, 12500.0)
+    assert b1 > l1 * 3.0
+    assert b1 > m1 * 10.0
+    assert b1 > t1 * 10.0
+
+    let s_lm = make_sine_wave(400.0, sr)
+    fft.compute(s_lm.view_of())
+    let b2 = fft.band_energy(sr, 30.0, 145.0)
+    let l2 = fft.band_energy(sr, 145.0, 680.0)
+    let m2 = fft.band_energy(sr, 680.0, 2650.0)
+    let t2 = fft.band_energy(sr, 2650.0, 12500.0)
+    assert l2 > b2 * 5.0
+    assert l2 > m2 * 5.0
+    assert l2 > t2 * 5.0
+
+    let s_mid = make_sine_wave(1500.0, sr)
+    fft.compute(s_mid.view_of())
+    let l3 = fft.band_energy(sr, 145.0, 680.0)
+    let m3 = fft.band_energy(sr, 680.0, 2650.0)
+    let t3 = fft.band_energy(sr, 2650.0, 12500.0)
+    assert m3 > l3 * 5.0
+    assert m3 > t3 * 5.0
+
+    let s_tr = make_sine_wave(5000.0, sr)
+    fft.compute(s_tr.view_of())
+    let m4 = fft.band_energy(sr, 680.0, 2650.0)
+    let t4 = fft.band_energy(sr, 2650.0, 12500.0)
+    assert t4 > m4 * 5.0
+}
+
+test "uia mapping and fake-maximized discord overhang clamp accurately" {
+    let work = Rect { left: 0, top: 0, right: 3840, bottom: 1598 }
+    let d_fr = Rect { left: -2, top: -13, right: 3842, bottom: 1602 }
+    let (dx, dy, dw) = clamp_bar_to_monitor(d_fr, true, work)
+    assert dx == 0 && dy == 0 && dw == 3840
+
+    let ag_uia = UiaCaptionResult {
+        valid: true, has_min: true, has_max: true, has_close: true,
+        min_rc: Rect { left: 3600, top: 27, right: 3670, bottom: 98 },
+        max_rc: Rect { left: 3675, top: 27, right: 3745, bottom: 98 },
+        close_rc: Rect { left: 3750, top: 0, right: 3840, bottom: 98 },
+    }
+    let (ah, ab) = apply_uia_buttons(ag_uia, 0, 0, 3840, 46, 192)
+    assert ah == 102
+    assert ab.min_x0 == 3600 && ab.min_y0 == 27 && ab.min_x1 == 3670 && ab.min_y1 == 98
+    assert ab.max_x0 == 3675 && ab.max_y0 == 27 && ab.max_x1 == 3745 && ab.max_y1 == 98
+    assert ab.close_x0 == 3750 && ab.close_y0 == 0 && ab.close_x1 == 3840 && ab.close_y1 == 98
+}
+
+priv fn paint_rect(mut px: [u32], w: i32, x0: i32, y0: i32, x1: i32, y1: i32, col: u32) {
+    for y in y0..=y1 {
+        let row = (y * w).to_u64()
+        for x in x0..=x1 {
+            px[row + x.to_u64()] = col
+        }
+    }
+}
+
+test "tier2 glyph vision handles 3-btn discord 2-btn dialog 1-btn modal and rtl" {
+    let sw: i32 = 520
+    let sh: i32 = 84
+    let strip_x: i32 = 3840 - sw
+    let bg: u32 = 0xFF121215
+    let fg: u32 = 0xFFDCDDE0
+
+    // 1. 3-button Discord dark header with uneven toolbar icons
+    let buf = Vec.filled<u32>((sw * sh).to_u64(), bg)
+    paint_rect(mut buf.items.slice_mut(0, (sw * sh).to_u64()), sw, 105, 6, 140, 38, fg)
+    paint_rect(mut buf.items.slice_mut(0, (sw * sh).to_u64()), sw, 184, 4, 220, 40, fg)
+    paint_rect(mut buf.items.slice_mut(0, (sw * sh).to_u64()), sw, 3631 - strip_x, 23, 3652 - strip_x, 26, fg)
+    paint_rect(mut buf.items.slice_mut(0, (sw * sh).to_u64()), sw, 3711 - strip_x, 12, 3732 - strip_x, 33, fg)
+    paint_rect(mut buf.items.slice_mut(0, (sw * sh).to_u64()), sw, 3794 - strip_x, 12, 3815 - strip_x, 33, fg)
+    let det = detect_caption_glyphs_from_bgra(buf.view_of(), sw, sh, strip_x, 0, 3840, 192, false)
+    assert det.valid && det.has_min && det.has_max && det.has_close
+    assert (((det.min_rc.left + det.min_rc.right) / 2) - 3641).abs() <= 2
+    assert (((det.max_rc.left + det.max_rc.right) / 2) - 3722).abs() <= 2
+    assert (((det.close_rc.left + det.close_rc.right) / 2) - 3804).abs() <= 2
+
+    // 2. 2-button light-theme dialog ('? ×')
+    let buf2 = Vec.filled<u32>((sw * sh).to_u64(), 0xFFF5F5F5u32)
+    paint_rect(mut buf2.items.slice_mut(0, (sw * sh).to_u64()), sw, sw - 125, 16, sw - 105, 36, 0xFF222222u32)
+    paint_rect(mut buf2.items.slice_mut(0, (sw * sh).to_u64()), sw, sw - 48, 16, sw - 28, 36, 0xFF222222u32)
+    let det2 = detect_caption_glyphs_from_bgra(buf2.view_of(), sw, sh, strip_x, 0, 3840, 192, false)
+    assert det2.valid && det2.has_min && !det2.has_max && det2.has_close
+
+    // 3. 1-button modal dialog (Close only)
+    let buf3 = Vec.filled<u32>((sw * sh).to_u64(), 0xFF1F1F24u32)
+    paint_rect(mut buf3.items.slice_mut(0, (sw * sh).to_u64()), sw, sw - 46, 16, sw - 26, 36, 0xFFEAEAEAu32)
+    let det3 = detect_caption_glyphs_from_bgra(buf3.view_of(), sw, sh, strip_x, 0, 3840, 192, false)
+    assert det3.valid && !det3.has_min && !det3.has_max && det3.has_close
+
+    // 4. RTL left-aligned 3-button window
+    let buf4 = Vec.filled<u32>((sw * sh).to_u64(), bg)
+    paint_rect(mut buf4.items.slice_mut(0, (sw * sh).to_u64()), sw, 26, 12, 46, 33, fg)
+    paint_rect(mut buf4.items.slice_mut(0, (sw * sh).to_u64()), sw, 108, 12, 128, 33, fg)
+    paint_rect(mut buf4.items.slice_mut(0, (sw * sh).to_u64()), sw, 190, 23, 210, 26, fg)
+    let det4 = detect_caption_glyphs_from_bgra(buf4.view_of(), sw, sh, 0, 0, 0, 192, true)
+    assert det4.valid && det4.has_min && det4.has_max && det4.has_close
+    assert det4.close_rc.left < det4.max_rc.left && det4.max_rc.left < det4.min_rc.left
+}
+
+priv fn sum_alpha(fb: [u32]) -> u64 {
+    let s: u64 = 0
+    for i in 0..fb.len() {
+        s += ((fb[i] >> 24) & 0xFF).to_u64()
+    }
+    s
+}
+
+priv fn sum_region_alpha(fb: [u32], w: i32, x0: i32, x1: i32, y0: i32, y1: i32) -> u64 {
+    let s: u64 = 0
+    for y in y0..y1 {
+        let row = (y * w).to_u64()
+        for x in x0..x1 {
+            s += ((fb[row + x.to_u64()] >> 24) & 0xFF).to_u64()
+        }
+    }
+    s
+}
+
+test "vein renderer keeps title corridor clear preserves premul alpha and blinks buttons" {
+    let w: i32 = 960
+    let h: i32 = 102
+    let field = build_title_vein_field(4242, w, h)
+    let btns = CaptionButtons {
+        min_x0: 720, min_y0: 27, min_x1: 790, min_y1: 98,
+        max_x0: 795, max_y0: 27, max_x1: 865, max_y1: 98,
+        close_x0: 870, close_y0: 0, close_x1: 960, close_y1: 98,
+        has_min: true, has_max: true, has_close: true,
+    }
+    let fb_quiet = Vec.filled<u32>((w * h).to_u64(), 0u32)
+    let fb_bass = Vec.filled<u32>((w * h).to_u64(), 0u32)
+
+    let a_quiet = AudioState.zero()
+    a_quiet.signal_present = true
+    render_titlebar_frame(field, mut fb_quiet.items.slice_mut(0, (w * h).to_u64()), a_quiet, btns, 0, 1.0, true, 0.5)
+
+    let a_bass = AudioState.zero()
+    a_bass.signal_present = true
+    a_bass.bass = 1.0
+    a_bass.bass_hit = 0.9
+    a_bass.drop_wave = 0.8
+    a_bass.wave_phase = 1.2
+    render_titlebar_frame(field, mut fb_bass.items.slice_mut(0, (w * h).to_u64()), a_bass, btns, 1, 1.0, true, 0.5)
+
+    assert sum_alpha(fb_bass.view_of()) > sum_alpha(fb_quiet.view_of()) * 2
+    assert sum_region_alpha(fb_bass.view_of(), w, 100, 680, 42, 96) == 0
+
+    for i in 0..fb_bass.len() {
+        let px = fb_bass[i]
+        let a = (px >> 24) & 0xFF
+        let r = (px >> 16) & 0xFF
+        let g = (px >> 8) & 0xFF
+        let b = px & 0xFF
+        assert r <= a && g <= a && b <= a
+    }
+}
