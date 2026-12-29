@@ -388,9 +388,17 @@ priv fn render_caption_button(
     let bh = (by1 - by0).to_f32()
     let cx = bx0.to_f32() + bw * 0.5
     let cy = by0.to_f32() + bh * 0.5
-    // Tight clean perimeter hugging exact UIA button rect!
-    let hw = bw * 0.44
-    let hh = bh * 0.42
+    // Tight clean perimeter hugging exact UIA button rect, clamped cleanly inside
+    // overlay bounds (y >= 4, y <= h - 4) so top/bottom rounded edges NEVER clip!
+    let hw = clamp_f32(bw * 0.43, 6.0, bw * 0.48)
+    let raw_top = cy - bh * 0.40
+    let raw_bot = cy + bh * 0.40
+    let draw_top = if raw_top < 4.0 { 4.0 } else { raw_top }
+    let draw_bot = if raw_bot > (h - 4).to_f32() { (h - 4).to_f32() } else { raw_bot }
+    if draw_bot <= draw_top + 10.0 { return }
+    let eff_cy = (draw_top + draw_bot) * 0.5
+    let hh = (draw_bot - draw_top) * 0.5
+    let cy = eff_cy
     let focus_k: f32 = if focused { 1.0 } else { 0.50 }
     let pulse = clamp_f32((energy * 0.75 + hit * 0.96 + drop_ripple * 0.55) * style_gain * focus_k, 0.0, 1.35)
     if pulse <= 0.02 { return }

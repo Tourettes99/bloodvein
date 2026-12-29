@@ -103,22 +103,26 @@ priv fn uia_release(mem: u64, obj: u64) needs { Win32, std.Unsafe } {
 }
 
 priv fn classify_caption_name(name: str) -> i32 {
-    if name == "minimize" || name == "minimer" || name == "minimieren" || name == "minimiser" || name == "minimizar"
-        || name == "minimera" || name == "minimer vindue" || name == "minimize window" {
+    if name == "minimize" || name == "minimer" || name == "minim?r" || name == "minimieren" || name == "minimiser" || name == "minimizar"
+        || name == "minimera" || name == "minimer vindue" || name == "minimize window"
+        || name.starts_with("minimize") || name.starts_with("minimer") {
         return 0
     }
     if name == "maximize" || name == "restore" || name == "restore down"
-        || name == "maksimer" || name == "gendan" || name == "gendan ned"
+        || name == "maksimer" || name == "maksim?r" || name == "gendan" || name == "gendan ned"
         || name == "maximieren" || name == "wiederherstellen"
         || name == "agrandir" || name == "niveau inf"
         || name == "maximizar" || name == "restaurar"
         || name == "maximera" || name == "aterstall" || name == "?terst?ll"
-        || name == "maximize window" || name == "restore window" {
+        || name == "maximize window" || name == "restore window"
+        || name == "maksimer vindue" || name == "gendan vindue"
+        || name.starts_with("maximize") || name.starts_with("maksimer") || name.starts_with("restore") || name.starts_with("gendan") {
         return 1
     }
     if name == "close" || name == "luk" || name == "schliessen" || name == "schlie?en"
         || name == "fermer" || name == "cerrar" || name == "stang" || name == "st?ng"
-        || name == "close window" || name == "luk vindue" {
+        || name == "close window" || name == "luk vindue"
+        || name.starts_with("close") || name.starts_with("luk") {
         return 2
     }
     -1
@@ -315,6 +319,34 @@ pub fn UiaLocator.query_caption_buttons(
             if n >= 3 {
                 res.min_rc = cand_rects[n - 3]
                 res.has_min = true
+            }
+        }
+    }
+
+    // Gap synthesis: if Minimize and Close matched by name (e.g. Chrome/localized apps)
+    // and there is a button-sized gap between them, fill the missing Maximize/Restore box!
+    if res.has_min && res.has_close && !res.has_max {
+        if is_rtl {
+            let gap = res.min_rc.left - res.close_rc.right
+            if gap >= min_w && gap <= max_w + 16 {
+                res.max_rc = Rect {
+                    left: res.close_rc.right,
+                    top: res.min_rc.top,
+                    right: res.min_rc.left,
+                    bottom: res.min_rc.bottom,
+                }
+                res.has_max = true
+            }
+        } else {
+            let gap = res.close_rc.left - res.min_rc.right
+            if gap >= min_w && gap <= max_w + 16 {
+                res.max_rc = Rect {
+                    left: res.min_rc.right,
+                    top: res.min_rc.top,
+                    right: res.close_rc.left,
+                    bottom: res.min_rc.bottom,
+                }
+                res.has_max = true
             }
         }
     }
