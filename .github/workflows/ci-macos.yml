@@ -1,0 +1,35 @@
+name: CI (macOS)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * *"
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-and-build-macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood toolchain (macOS)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check Blood version
+        run: blood --version
+
+      - name: Typecheck & effect-check (blood check)
+        run: blood check
+
+      - name: Run pure Blood unit tests (blood test)
+        run: blood test
+
+      - name: Build native binary (macOS)
+        run: bash ./build.sh ./bloodvein
